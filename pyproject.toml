@@ -1,0 +1,26 @@
+[project]
+name = "coremlbridge-worker"
+version = "0.1.0"
+description = "Hugging Face model conversion and tokenization for CoreMLBridge"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "huggingface-hub==0.36.0",
+    "ml-dtypes==0.5.4",
+    "numpy==1.26.4",
+    "safetensors==0.7.0",
+    "tokenizers==0.22.2",
+]
+
+[dependency-groups]
+# The direct exporters can run without this group.
+converter = [
+    "coremltools==9.0",
+    "torch==2.5.1",
+    "transformers==4.57.3",
+]
+
+[tool.uv]
+# The app invokes Python/worker.py directly. There is no wheel to build.
+package = false
+default-groups = ["converter"]
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]

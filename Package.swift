@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "BridgeKit"),
         .executableTarget(name: "CoreMLBridge", dependencies: ["BridgeKit"]),
         .testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit"]),
+        .testTarget(name: "AppTests", dependencies: ["CoreMLBridge", "BridgeKit"]),
     ]
 )

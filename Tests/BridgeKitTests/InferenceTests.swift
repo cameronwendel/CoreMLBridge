@@ -1,0 +1,176 @@
+import CoreML
+import XCTest
+@testable import BridgeKit
+
+final class InferenceTests: XCTestCase {
+    func testPolicyMapping() {
+        XCTAssertEqual(ComputePolicy.cpuAndNeuralEngine.computeUnits, .cpuAndNeuralEngine)
+        XCTAssertEqual(ComputePolicy.all.computeUnits, .all)
+        XCTAssertEqual(ComputePolicy.cpuOnly.computeUnits, .cpuOnly)
+        XCTAssertEqual(ComputePolicy.cpuAndGPU.computeUnits, .cpuAndGPU)
+    }
+
+    func testNativeInferenceAndPackageReplacement() async throws {
+        let fixture = try makeFixture()
+        let engine = InferenceEngine()
+        func run(_ policy: ComputePolicy, ids: [Int32] = [4, 3, 2, 1]) async throws -> Prediction {
+            try await engine.predict(package: fixture.package, inputIDs: ids, attentionMask: [1, 1, 0, 0],
+                                     output: "logits", policy: policy)
+        }
+
+        let result = try await run(.cpuAndNeuralEngine)
+        XCTAssertEqual(result.values, [4, 3, 0, 0])
+        XCTAssertGreaterThanOrEqual(result.elapsedMilliseconds, 0)
+        XCTAssertFalse(result.plan.isEmpty)
+
+        let second = try await run(.cpuAndNeuralEngine, ids: [7, 8, 9, 10])
+        XCTAssertEqual(second.values, [7, 8, 0, 0])
+        let cpu = try await run(.cpuOnly)
+        XCTAssertEqual(cpu.values, result.values)
+
+        // Change a nested file without replacing the package or changing the file size.
+        try add.write(to: fixture.model)
+        let updated = try await run(.cpuOnly)
+        XCTAssertEqual(updated.values, [5, 4, 2, 1])
+    }
+
+    func testRejectsMalformedInputs() async throws {
+        let fixture = try makeFixture()
+        let engine = InferenceEngine()
+        for (ids, mask, output, expected) in [
+            ([], [], "logits", "nonnegative token IDs"),
+            ([1, -2], [1, 1], "logits", "nonnegative token IDs"),
+            ([1], [1, 1], "logits", "same nonzero length"),
+            ([1, 2], [0, 0], "logits", "active token"),
+            ([1, 2], [1, 2], "logits", "zeros and ones"),
+            ([1, 2], [1, 1], "surprise", "logits or embedding"),
+            ([1, 2], [1, 1], "logits", "shape [1, 2]"),
+            ([1, 2, 3, 4], [1, 1, 1, 1], "embedding", "no array output named embedding")
+        ] {
+            do {
+                _ = try await engine.predict(package: fixture.package, inputIDs: ids.map(Int32.init),
+                                             attentionMask: mask.map(Int32.init), output: output, policy: .cpuOnly)
+                XCTFail("Expected a validation error containing \(expected)")
+            } catch {
+                XCTAssertFalse(error is ComputeFailure, "Invalid inputs must not trigger a CPU retry")
+                XCTAssertTrue(error.localizedDescription.contains(expected), error.localizedDescription)
+            }
+        }
+    }
+
+    private let wordPiece = """
+    {
+      "version":"1.0",
+      "added_tokens":[{"id":3,"content":"[MASK]","single_word":false,"lstrip":false,
+                       "rstrip":false,"normalized":false,"special":true}],
+      "normalizer":{"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":true,
+                    "strip_accents":null,"lowercase":true},
+      "pre_tokenizer":{"type":"BertPreTokenizer"},
+      "post_processor":{"type":"TemplateProcessing",
+        "single":[{"SpecialToken":{"id":"[CLS]","type_id":0}},{"Sequence":{"id":"A","type_id":0}},
+                  {"SpecialToken":{"id":"[SEP]","type_id":0}}],
+        "special_tokens":{"[CLS]":{"id":"[CLS]","ids":[1],"tokens":["[CLS]"]},
+                          "[SEP]":{"id":"[SEP]","ids":[2],"tokens":["[SEP]"]}}},
+      "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
+               "max_input_chars_per_word":100,
+               "vocab":{"[UNK]":0,"[CLS]":1,"[SEP]":2,"[MASK]":3,"cafe":4,"##s":5,"中":6,"!":7}}
+    }
+    """
+
+    func testWordPieceNormalizationAndUnknownSuffix() throws {
+        let tokenizer = try XCTUnwrap(WordPiece(data: Data(wordPiece.utf8)))
+        XCTAssertEqual(tokenizer.encode("CAFÉS[MASK]中cafe\u{0301}!"), [1, 4, 5, 3, 6, 4, 7, 2])
+        XCTAssertEqual(tokenizer.encode("cafesx"), [1, 0, 2])
+        XCTAssertEqual(tokenizer.encode("cafe" + String(repeating: "s", count: 97)), [1, 0, 2])
+        let cased = wordPiece.replacingOccurrences(of: "\"lowercase\":true", with: "\"lowercase\":false")
+        XCTAssertNil(WordPiece(data: Data(cased.utf8)))
+    }
+
+    func testClassificationUsesNativeTokenizerAndReloadsChangedVocabulary() async throws {
+        let dir = try makeFixture().package.deletingLastPathComponent()
+        let manifest = """
+        {"schema":1,"repository":"test","revision":"local","family":"distilbert","task":"classification",
+         "length":4,"format":"mlprogram","vocabSize":8,"padID":0,"labels":["a","b","c","d"],"eosIDs":[]}
+        """
+        try manifest.write(to: dir.appendingPathComponent("bridge.json"), atomically: true, encoding: .utf8)
+        let pipeline = TextPipeline()
+        let noPython = Worker(interpreter: dir, script: dir)
+        for (token, expected) in [("cafe", "b"), ("cake", "c")] {
+            let json = wordPiece.replacingOccurrences(of: "cafe", with: token)
+            try json.write(to: dir.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
+            let result = try await pipeline.run(model: LocalModel(folder: dir), text: "Café",
+                                                policy: .cpuOnly, worker: noPython)
+            guard case .classification(let scores) = result.output else { return XCTFail() }
+            XCTAssertEqual(scores.first?.label, expected)
+            XCTAssertEqual(result.inputTokens, 3)
+            XCTAssertEqual(result.predictions, 1)
+        }
+    }
+
+    func testGreedyGenerationStopsAtTokenLimitContextOrEOS() async throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let worker = Worker(interpreter: root.appendingPathComponent(".venv/bin/python"),
+                            script: root.appendingPathComponent("Python/worker.py"))
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: worker.interpreter.path), "Set up .venv first")
+        let dir = try makeFixture().package.deletingLastPathComponent()
+        // The fixture masks its IDs, so "two three" has logits [2, 3, 0, 0].
+        // The greedy token at index 1 remains the winner on the following step.
+        let tokenizer = """
+        {"version":"1.0","pre_tokenizer":{"type":"Whitespace"},"model":{"type":"WordLevel",
+         "vocab":{"[UNK]":0,"one":1,"two":2,"three":3},"unk_token":"[UNK]"}}
+        """
+        try tokenizer.write(to: dir.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
+        let pipeline = TextPipeline()
+        for (limit, eos, text, reason, steps) in [(1, 0, "one", "Token limit", 1),
+                                                  (8, 0, "one one", "Context full", 2),
+                                                  (8, 1, "", "End token", 1)] {
+            let manifest = """
+            {"schema":1,"repository":"test","revision":"local","family":"gpt2","task":"generation",
+             "length":4,"format":"mlprogram","vocabSize":4,"padID":0,"labels":[],"eosIDs":[\(eos)]}
+            """
+            try manifest.write(to: dir.appendingPathComponent("bridge.json"), atomically: true, encoding: .utf8)
+            let result = try await pipeline.run(model: LocalModel(folder: dir), text: "two three", limit: limit,
+                                                policy: .cpuOnly, worker: worker)
+            guard case .generation(let completion, let count, let stop) = result.output else { return XCTFail() }
+            XCTAssertEqual(completion, text)
+            XCTAssertEqual(stop, reason)
+            XCTAssertEqual(count, text.split(separator: " ").count)
+            XCTAssertEqual(result.predictions, steps)
+        }
+    }
+
+    // Original 131-byte Core ML v4 protobuf fixtures. A single layer multiplies or adds
+    // input_ids and attention_mask (Int32 [1, 4]) to produce logits (Float32 [1, 4]).
+    // No Python environment, weights, or network access required for native tests.
+    private let multiply = Data(base64Encoded:
+        "CAQSTQoXCglpbnB1dF9pZHMaCioICgIBBBCggAgKHAoOYXR0ZW50aW9uX21hc2saCioICgIBBBCggAhSFAoGbG9naXRzGgoqCAoCAQQQoIAEoh8vCisKA211bBIJaW5wdXRfaWRzEg5hdHRlbnRpb25fbWFzaxoGbG9naXRzug4AKAE=")!
+    private let add = Data(base64Encoded:
+        "CAQSTQoXCglpbnB1dF9pZHMaCioICgIBBBCggAgKHAoOYXR0ZW50aW9uX21hc2saCioICgIBBBCggAhSFAoGbG9naXRzGgoqCAoCAQQQoIAEoh8vCisKA2FkZBIJaW5wdXRfaWRzEg5hdHRlbnRpb25fbWFzaxoGbG9naXRzsg4AKAE=")!
+
+    private func makeFixture() throws -> (package: URL, model: URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Sample \(UUID())")
+        let package = root.appendingPathComponent("Model.mlpackage")
+        let model = package.appendingPathComponent("Data/com.apple.CoreML/model.mlmodel")
+        try FileManager.default.createDirectory(at: model.deletingLastPathComponent(), withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        try multiply.write(to: model)
+        let id = UUID().uuidString
+        let manifest = """
+        {
+            "fileFormatVersion": "1.0.0",
+            "itemInfoEntries": {
+                "\(id)": {
+                    "author": "com.apple.CoreML",
+                    "description": "CoreML Model Specification",
+                    "name": "model.mlmodel",
+                    "path": "com.apple.CoreML/model.mlmodel"
+                }
+            },
+            "rootModelIdentifier": "\(id)"
+        }
+        """
+        try manifest.write(to: package.appendingPathComponent("Manifest.json"), atomically: true, encoding: .utf8)
+        return (package, model)
+    }
+}

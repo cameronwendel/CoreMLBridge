@@ -1,0 +1,45 @@
+"""Build local end-to-end test fixtures and independent PyTorch expectations."""
+
+import json
+import sys
+from pathlib import Path
+
+import torch
+from tokenizers import Tokenizer, models, pre_tokenizers
+
+from test_decoders import _tiny_decoder
+from test_encoders import _tiny_classifier
+
+
+def generate(root):
+    cases = []
+    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2"):
+        snapshot = root / family
+        classifier = family in ("bert", "distilbert", "roberta")
+        model = (_tiny_classifier if classifier else _tiny_decoder)(family, snapshot)
+        tok = Tokenizer(models.WordLevel({f"word{i}": i for i in range(model.config.vocab_size)}))
+        tok.pre_tokenizer = pre_tokenizers.Whitespace()
+        tok.save(str(snapshot / "tokenizer.json"))
+        prompt = "word11 word13 word12"
+        ids = torch.tensor([tok.encode(prompt).ids])
+        case = dict(family=family, prompt=prompt)
+        with torch.no_grad():
+            if classifier:
+                probs = torch.softmax(model(ids).logits[0], dim=0)
+                winner = probs.argmax().item()
+                case.update(label=model.config.id2label[winner], score=probs[winner].item())
+            else:
+                completion = []
+                for _ in range(4):
+                    token = model(ids).logits[0, -1].argmax().item()
+                    if token in model.generation_config.eos_token_id:
+                        break
+                    completion.append(token)
+                    ids = torch.cat((ids, torch.tensor([[token]])), dim=1)
+                case.update(completion=tok.decode(completion))
+        cases.append(case)
+    (root / "expected.json").write_text(json.dumps(cases, indent=2))
+
+
+if __name__ == "__main__":
+    generate(Path(sys.argv[1]))
