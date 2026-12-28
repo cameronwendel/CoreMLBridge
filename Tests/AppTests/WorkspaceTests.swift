@@ -30,7 +30,7 @@ final class WorkspaceTests: XCTestCase {
     @MainActor
     func testFailedInspectionAndCancellation() async throws {
         let workspace = try makeWorkspace()
-        XCTAssertEqual(workspace.policy, .cpuAndNeuralEngine)
+        XCTAssertEqual(workspace.policy, .requireANEPlan)
         XCTAssertEqual(workspace.selection, .convert)
         workspace.useFolder(workspace.library)
         workspace.inspect()
@@ -97,7 +97,7 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertNil(workspace.report)
         }
         workspace.refresh()
-        XCTAssertEqual(workspace.models.count, 6)
+        XCTAssertEqual(workspace.models.count, cases.count)
         workspace.select(.convert)
         workspace.source.length = 16
         XCTAssertNil(workspace.preview)

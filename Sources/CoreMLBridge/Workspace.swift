@@ -80,7 +80,7 @@ final class Workspace {
         self.defaults = defaults
         python = defaults.url(forKey: "python") ?? locations.python
         library = defaults.url(forKey: "library") ?? locations.models
-        policy = defaults.string(forKey: "computePolicy").flatMap(ComputePolicy.init) ?? .cpuAndNeuralEngine
+        policy = defaults.string(forKey: "computePolicy").flatMap(ComputePolicy.init) ?? .requireANEPlan
         refresh()
         if let newest = models.first { select(.model(newest.id)) }
     }

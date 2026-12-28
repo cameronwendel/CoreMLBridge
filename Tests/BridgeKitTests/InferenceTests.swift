@@ -3,6 +3,16 @@ import XCTest
 @testable import BridgeKit
 
 final class InferenceTests: XCTestCase {
+    func testStrictANEPlan() {
+        let strict = ComputePolicy.requireANEPlan
+        XCTAssertEqual(strict.computeUnits, .cpuAndNeuralEngine)
+        XCTAssertFalse(strict.permitsCPURetry)
+        XCTAssertThrowsError(try strict.checkPlan(neuralOperations: nil))
+        XCTAssertThrowsError(try strict.checkPlan(neuralOperations: 0))
+        XCTAssertNoThrow(try strict.checkPlan(neuralOperations: 1))
+        XCTAssertTrue(ComputePolicy.cpuAndNeuralEngine.permitsCPURetry)
+    }
+
     func testPolicyMapping() {
         XCTAssertEqual(ComputePolicy.cpuAndNeuralEngine.computeUnits, .cpuAndNeuralEngine)
         XCTAssertEqual(ComputePolicy.all.computeUnits, .all)

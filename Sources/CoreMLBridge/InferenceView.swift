@@ -6,6 +6,7 @@ import SwiftUI
 extension ComputePolicy {
     var title: String {
         switch self {
+        case .requireANEPlan: return "Require ANE plan"
         case .cpuAndNeuralEngine: return "CPU + Neural Engine"
         case .all: return "All devices"
         case .cpuOnly: return "CPU only"
@@ -62,6 +63,10 @@ struct InferenceView: View {
                     Stepper("Max new tokens  \(workspace.tokenLimit)", value: $workspace.tokenLimit, in: 1...512)
                         .fixedSize()
                 }
+            }
+            if workspace.policy == .requireANEPlan {
+                Text("Requires at least one planned Neural Engine operation. CPU-only retries are disabled.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if !Self.hardware.isEmpty {
                 Label("Available to Core ML    \(Self.hardware)", systemImage: "cpu")

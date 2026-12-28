@@ -4,11 +4,16 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+from .registry import implementation
+
 
 _HEADS = {
     "gpt2": "GPT2LMHeadModel",
     "llama": "LlamaForCausalLM",
     "qwen2": "Qwen2ForCausalLM",
+    "qwen3": "Qwen3ForCausalLM",
+    "granite": "GraniteForCausalLM",
+    "mistral": "MistralForCausalLM",
 }
 SUPPORTED_MODELS = tuple(_HEADS)
 
@@ -16,11 +21,12 @@ SUPPORTED_MODELS = tuple(_HEADS)
 def validate_config(raw: dict, task: str, length: int) -> None:
     """Check the model before downloading its weights or importing PyTorch."""
     family = raw.get("model_type")
-    if task != "generation" or family not in SUPPORTED_MODELS:
-        raise ValueError("Generation supports GPT-2, Llama and Qwen2 causal language models.")
+    if task != "generation" or not isinstance(family, str):
+        raise ValueError("Generation requires a causal language model.")
+    heads = (_HEADS[family],) if family in _HEADS else implementation(family, task)
     architectures = raw.get("architectures")
-    if architectures and (not isinstance(architectures, list) or _HEADS[family] not in architectures):
-        raise ValueError(f"Choose a checkpoint trained with the {_HEADS[family]} head.")
+    if architectures and (not isinstance(architectures, list) or not set(heads).intersection(architectures)):
+        raise ValueError(f"Choose a checkpoint trained with the {heads[0]} head.")
     if raw.get("is_encoder_decoder") or raw.get("add_cross_attention"):
         raise ValueError("Encoder-decoder and cross-attention models are unsupported.")
     if raw.get("quantization_config") is not None or raw.get("quantization") is not None:
@@ -38,6 +44,9 @@ def validate_config(raw: dict, task: str, length: int) -> None:
         raise ValueError("Invalid model context length in config.json.")
     if type(length) is not int or not 2 <= length <= limit:
         raise ValueError(f"Choose a sequence length from 2 to {limit} for this model.")
+    window = raw.get("sliding_window")
+    if family == "mistral" and window is not None and (type(window) is not int or window < length):
+        raise ValueError("Choose a context no longer than this Mistral model's attention window.")
     layers = raw.get("layer_types") or []
     if (raw.get("use_sliding_window") or not isinstance(layers, list)
             or any(kind != "full_attention" for kind in layers)):
@@ -62,8 +71,12 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
     class NextToken(torch.nn.Module):
         def __init__(self, model):
             super().__init__()
-            self.base = model.base_model
-            self.head = model.get_output_embeddings()
+            if raw["model_type"] in _HEADS and raw["model_type"] != "granite":
+                self.base = model.base_model
+                self.head = model.get_output_embeddings()
+            else:
+                # Keep model-specific output transformations such as logit scaling.
+                self.full_model = model
             # A fixed 4-D bias bypasses Transformers' dynamic mask construction.
             # Right padding only affects future positions, which are already masked.
             self.register_buffer("causal", torch.full((1, 1, length, length), -10000.0).triu(1))
@@ -71,6 +84,11 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
             self.register_buffer("zero", torch.zeros((1, 1), dtype=torch.int32))
 
         def forward(self, input_ids, attention_mask):
+            select = attention_mask - torch.cat((attention_mask[:, 1:], self.zero), dim=1)
+            if hasattr(self, "full_model"):
+                logits = self.full_model(input_ids=input_ids, attention_mask=self.causal,
+                                         use_cache=False, return_dict=False)[0]
+                return (logits * select.unsqueeze(-1).to(logits.dtype)).sum(dim=1)
             hidden = self.base(
                 input_ids=input_ids,
                 attention_mask=self.causal,
@@ -81,7 +99,6 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
             )[0]
             # The 1 -> 0 edge marks the last real token, even with no padding.
             # Projecting only that vector avoids materializing [1, length, vocab].
-            select = attention_mask - torch.cat((attention_mask[:, 1:], self.zero), dim=1)
             last = (hidden * select.unsqueeze(-1).to(hidden.dtype)).sum(dim=1)
             return self.head(last)
 
@@ -117,7 +134,7 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
         n = min(8, length - 1)
         mask = torch.zeros_like(ids)
         mask[:, :n] = 1
-        expected = model(ids[:, :n], logits_to_keep=1, use_cache=False, return_dict=True).logits[:, -1]
+        expected = model(ids[:, :n], use_cache=False, return_dict=True).logits[:, -1]
         actual = traced(ids, mask)
         if not torch.isfinite(actual).all() or not torch.allclose(actual, expected, rtol=1e-3, atol=1e-3):
             raise ValueError("Traced decoder scores differ from the source model. Export stopped.")

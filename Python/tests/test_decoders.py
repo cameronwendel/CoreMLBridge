@@ -55,8 +55,11 @@ def _tiny_decoder(family, snapshot):
         num_hidden_layers=2,
         num_attention_heads=4,
         num_key_value_heads=2,
+        head_dim=4,
         bos_token_id=1,
         eos_token_id=2,
+        **(dict(embedding_multiplier=2.5, attention_multiplier=0.25,
+                residual_multiplier=0.7, logits_scaling=1.5) if family == "granite" else {}),
     )
     model = AutoModelForCausalLM.from_config(config, attn_implementation="eager").eval()
     model.generation_config.eos_token_id = [2, 3]
@@ -91,6 +94,16 @@ class DecoderExportTests(unittest.TestCase):
                 model = _tiny_decoder(family, snapshot)
                 trace, eos = _trace(snapshot, "generation", 8, lambda _: None)
                 self.assertEqual(eos, [2, 3])
+                for ids, mask, expected in _probes(model):
+                    torch.testing.assert_close(trace(ids, mask), expected)
+
+    def test_transformers_registry_decoders(self):
+        import torch
+
+        for family in ("cohere", "gemma"):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as tmp:
+                model = _tiny_decoder(family, Path(tmp))
+                trace, _ = _trace(Path(tmp), "generation", 8, lambda _: None)
                 for ids, mask, expected in _probes(model):
                     torch.testing.assert_close(trace(ids, mask), expected)
 

@@ -30,14 +30,18 @@ The app looks for `.venv/bin/python` and `Models/` in the checkout. After moving
 
 For remote models, the app resolves a branch or tag to a commit before fetching weights. It requests public files without credentials by default. For gated repositories, sign in with the Hugging Face CLI and enable **Use saved Hugging Face login**. Local snapshots can be converted offline. Model repositories cannot supply Python code to the converter.
 
+## Compatibility goal
+
+CoreMLBridge aims to accept Hugging Face models by inspecting their actual inputs, operations and outputs. A successful package export, a numerically correct prediction and verified Neural Engine execution are separate milestones. Only the last establishes hardware acceleration. This version handles text tasks. It does not yet cover arbitrary image, audio, multimodal, diffusion or custom pipelines.
+
 ## What works
 
 | Architecture | Tasks | Requirements |
 | --- | --- | --- |
 | BERT, DistilBERT, RoBERTa | Embeddings or single-label classification | Encoder weights. Classification also requires a trained sequence classification head with at least two labels. |
-| GPT-2, Llama, Qwen2 | Greedy text completion | Causal language model head and full causal attention. |
+| GPT-2, Llama, Qwen2, Qwen3, dense Granite, Mistral | Greedy text completion | Causal language model head and full causal attention. |
 
-Each family has a fixed-length adapter. The app accepts unquantized Transformers safetensors and a fast `tokenizer.json`. It rejects unsupported families, standalone adapters, custom-code checkpoints, GGUF, MLX and quantized weights. A model's family alone does not guarantee a successful export.
+These families have direct fixed-length adapters. The full converter can also try other text architectures registered in the installed Transformers version. It selects the corresponding model class, checks the weights and tests a traced forward pass before Core ML export. Additional families are experimental. Models with different input conventions, unsupported operations or incompatible attention masks can still fail. The app accepts unquantized Transformers safetensors and a fast `tokenizer.json`. It rejects unsupported families, standalone adapters, custom-code checkpoints, GGUF, MLX and quantized weights. A model's family alone does not guarantee a successful export.
 
 | Export format | Behavior |
 | --- | --- |
@@ -56,9 +60,11 @@ Each saved directory contains `Model.mlpackage`, `bridge.json` and `tokenizer.js
 - Classification applies softmax to logits. Text completion performs a full context pass per generated token, stopping at an end token, the requested token count or the context boundary. Prompts are plain text. Chat templates, sampling and KV caching are outside this version.
 - Standard uncased BERT tokenization can run in Swift. Other tokenizers use the saved tokenizer through Python. All forward passes run through Core ML.
 
-The default [CPU + Neural Engine](https://developer.apple.com/documentation/coreml/mlcomputeunits/cpuandneuralengine) option excludes the GPU. You can also allow all devices, choose CPU + GPU or request CPU only. On macOS 14.4 and later the app reports preferred operation counts from [MLComputePlan](https://developer.apple.com/documentation/coreml/mlcomputeplan). These counts describe the plan. Use Instruments to measure actual hardware activity.
+The default **Require ANE plan** policy blocks inference when Core ML cannot produce a plan or assigns zero operations to the Neural Engine. Mixed CPU and Neural Engine plans are accepted. This is a preflight check, not runtime profiling. Use **CPU only** to test numerical results separately.
 
-If the requested configuration fails to load or predict, the app retries once on CPU and displays the failure. Prediction timing excludes conversion, tokenization, compilation, loading and compute-plan inspection.
+The optional [CPU + Neural Engine](https://developer.apple.com/documentation/coreml/mlcomputeunits/cpuandneuralengine) option excludes the GPU. You can also allow all devices, choose CPU + GPU or request CPU only. On macOS 14.4 and later the app reports preferred operation counts from [MLComputePlan](https://developer.apple.com/documentation/coreml/mlcomputeplan). These counts describe the plan. Use Instruments to measure actual hardware activity.
+
+In a non-strict accelerated mode, if the requested configuration fails to load or predict, the app retries once on CPU and displays the failure. Prediction timing excludes conversion, tokenization, compilation, loading and compute-plan inspection.
 
 ## Tests
 
@@ -67,7 +73,7 @@ If the requested configuration fails to load or predict, the app retries once on
 BRIDGE_TEST_SNAPSHOT="/path/to/all-MiniLM-L6-v2/snapshot" ./scripts/test.sh
 ```
 
-The suite runs offline. With PyTorch installed it generates tiny models for all six families, compares direct Core ML predictions against PyTorch, and exercises the app from inspection through classification or completion. The ML Program tests require coremltools. The optional MiniLM test checks a real checkpoint, native tokenization, similarity and CPU fallback. Hub requests are mocked.
+The suite runs offline. With PyTorch installed it generates tiny models for all nine direct families, compares direct Core ML predictions against PyTorch, and exercises the app from inspection through classification or completion. The ML Program tests require coremltools. The optional MiniLM test checks a real checkpoint, native tokenization, similarity and CPU fallback. Hub requests are mocked.
 
 ## License
 

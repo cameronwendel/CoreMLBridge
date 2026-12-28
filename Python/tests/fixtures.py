@@ -13,7 +13,7 @@ from test_encoders import _tiny_classifier
 
 def generate(root):
     cases = []
-    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2"):
+    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral"):
         snapshot = root / family
         classifier = family in ("bert", "distilbert", "roberta")
         model = (_tiny_classifier if classifier else _tiny_decoder)(family, snapshot)

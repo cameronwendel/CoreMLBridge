@@ -1,4 +1,4 @@
-"""Data-only neuralNetwork export for small GPT-2, Llama and Qwen2 decoders.
+"""Data-only neuralNetwork export for small causal decoders.
 
 Inputs are right padded. A fixed causal mask blocks the padded suffix for every
 valid prefix. The projection sees only the state at the last active position.
@@ -19,7 +19,7 @@ def supports_config(raw, task):
         return raw.get("activation_function", "gelu_new") in ("gelu", "gelu_new", "gelu_pytorch_tanh")
     rope = raw.get("rope_scaling") or {}
     return (
-        raw.get("model_type") in ("llama", "qwen2")
+        raw.get("model_type") in ("llama", "qwen2", "qwen3", "granite", "mistral")
         and raw.get("hidden_act", "silu") == "silu"
         and raw.get("partial_rotary_factor", 1) == 1
         and rope.get("rope_type", rope.get("type", "default")) in ("default", "linear")
@@ -85,14 +85,14 @@ def _network(raw, source, length, progress):
     graph = Graph()
     emit, constant = graph.emit, graph.constant
 
-    def norm(x, path):
-        weight = get(path + ".weight", hidden)
+    def norm(x, path, width=hidden, axis=2):
+        weight = get(path + ".weight", width)
         if gpt:
             params = _dims(hidden) + _field(2, eps) + _weights(3, weight)
             params += _weights(4, get(path + ".bias", hidden))
             return emit("layer_norm", x, params=params)
         squares = emit("multiply", x, x)
-        mean = emit("mean", squares, params=_dims(2) + _field(2, 1))
+        mean = emit("mean", squares, params=_dims(axis) + _field(2, 1))
         denominator = emit("unary", emit("add", mean, constant([eps])), params=_field(5, 1.0))
         return emit("multiply", emit("divide", x, denominator), constant(weight))
 
@@ -108,6 +108,21 @@ def _network(raw, source, length, progress):
     progress("Building decoder embeddings and attention mask")
     table = constant(get(embedding, vocab, hidden))
     x = emit("gather", table, "input_ids")
+    attention_scale = 1 / math.sqrt(dim)
+    residual_scale = logit_divisor = 1.0
+    if family == "granite":
+        def scale(key):
+            return _positive(raw.get(key, 1.0), key)
+        x = graph.affine(x, scale("embedding_multiplier"))
+        attention_scale = scale("attention_multiplier")
+        residual_scale = scale("residual_multiplier")
+        logit_divisor = scale("logits_scaling")
+
+    def residual_add(state, update):
+        if residual_scale != 1:
+            update = graph.affine(update, residual_scale)
+        return emit("add", state, update)
+
     causal = constant(np.triu(np.full((length, length), -10000, dtype=np.float32), k=1))
     if gpt:
         positions = get("wpe.weight", raw.get("n_positions", 1024), hidden)
@@ -147,8 +162,12 @@ def _network(raw, source, length, progress):
             h = norm(x, base + "input_layernorm")
             attn = base + "self_attn."
             bias = family == "qwen2" or raw.get("attention_bias", False)
-            q = rotate(split(project(h, attn + "q_proj", hidden, heads * dim, bias), heads))
-            k = rotate(split(project(h, attn + "k_proj", hidden, kv_heads * dim, bias), kv_heads))
+            q = split(project(h, attn + "q_proj", hidden, heads * dim, bias), heads)
+            k = split(project(h, attn + "k_proj", hidden, kv_heads * dim, bias), kv_heads)
+            if family == "qwen3":
+                q = norm(q, attn + "q_norm", dim, 3)
+                k = norm(k, attn + "k_norm", dim, 3)
+            q, k = rotate(q), rotate(k)
             v = split(project(h, attn + "v_proj", hidden, kv_heads * dim, bias), kv_heads)
             if kv_heads != heads:
                 k = emit("gather", k, group, params=_field(1, 1))
@@ -156,11 +175,11 @@ def _network(raw, source, length, progress):
             out = attn + "o_proj"
 
         scores = emit("matmul", q, k, params=_field(2, 1))
-        masked = emit("add", graph.affine(scores, 1 / math.sqrt(dim)), causal)
+        masked = emit("add", graph.affine(scores, attention_scale), causal)
         probs = emit("softmax", masked, params=_field(1, 3))
         merged = emit("transpose", emit("matmul", probs, v), params=_dims(0, 2, 1, 3))
         context = emit("reshape", merged, params=_dims(1, length, heads * dim))
-        x = emit("add", x, project(context, out, heads * dim, hidden, gpt or raw.get("attention_bias", False)))
+        x = residual_add(x, project(context, out, heads * dim, hidden, gpt or raw.get("attention_bias", False)))
         mlp = base + "mlp."
         if gpt:
             h = project(norm(x, base + "ln_2"), mlp + "c_fc", hidden, inner, True)
@@ -173,13 +192,15 @@ def _network(raw, source, length, progress):
             silu = emit("multiply", gate, emit("activation", gate, params=_field(40, b"")))
             up = project(h, mlp + "up_proj", hidden, inner, bias)
             residual = project(emit("multiply", silu, up), mlp + "down_proj", inner, hidden, bias)
-        x = emit("add", x, residual)
+        x = residual_add(x, residual)
 
     x = norm(x, "ln_f" if gpt else "norm")
     # Right-pad mask [1,1,0,...] times this difference matrix -> [0,1,0,...].
     difference = np.eye(length, dtype=np.float32) - np.eye(length, k=-1, dtype=np.float32)
     select = emit("matmul", "attention_mask", constant(difference))
     last = emit("matmul", select, emit("reshape", x, params=_dims(length, hidden)))
+    if logit_divisor != 1:
+        last = graph.affine(last, 1 / logit_divisor)
     if raw.get("tie_word_embeddings", gpt):
         emit("matmul", last, table, params=_field(2, 1), name="logits")
     else:

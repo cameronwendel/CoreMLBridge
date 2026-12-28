@@ -94,7 +94,7 @@ class EncoderExportTests(unittest.TestCase):
     def test_trace_matches_original_models(self):
         import torch
 
-        for family in ("bert", "distilbert", "roberta"):
+        for family in ("bert", "distilbert", "roberta", "electra", "deberta-v2"):
             with tempfile.TemporaryDirectory() as tmp:
                 snapshot = Path(tmp)
                 model = _tiny_classifier(family, snapshot)

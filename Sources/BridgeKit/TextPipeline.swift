@@ -115,7 +115,7 @@ public actor TextPipeline {
             do {
                 result = try await engine.predict(package: model.package, inputIDs: input,
                                                   attentionMask: mask, output: output, policy: active)
-            } catch let error as ComputeFailure where active != .cpuOnly {
+            } catch let error as ComputeFailure where active.permitsCPURetry {
                 try Task.checkCancellation()
                 await progress("Core ML couldn’t run that configuration. Trying CPU only.")
                 fallback = "Used CPU only. \(error.localizedDescription)"

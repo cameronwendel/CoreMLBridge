@@ -114,16 +114,16 @@ def inspect(request):
     if type(length) is not int or not 2 <= length <= 512:
         raise ValueError("Choose a context length from 2 to 512 tokens.")
     task = request.get("task", "auto")
-    if family not in decoders.SUPPORTED_MODELS and family not in ("bert", "distilbert", "roberta"):
-        raise ValueError(f"No converter for model_type '{family}'. Choose BERT, DistilBERT, RoBERTa, GPT-2, Llama or Qwen2.")
     architectures = raw.get("architectures") or []
     if not isinstance(architectures, list):
         raise ValueError("Expected a list of architectures in config.json.")
     if task == "auto":
-        if family in decoders.SUPPORTED_MODELS:
-            task = "generation"
-        elif any(str(a).endswith("ForSequenceClassification") for a in architectures):
+        if any(str(a).endswith("ForSequenceClassification") for a in architectures):
             task = "classification"
+        elif family in decoders.SUPPORTED_MODELS or any(
+            str(a).endswith(("ForCausalLM", "LMHeadModel")) for a in architectures
+        ):
+            task = "generation"
         else:
             task = "embedding"
     adapter = decoders if task == "generation" else encoders

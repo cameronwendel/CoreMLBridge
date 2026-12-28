@@ -2,11 +2,23 @@ import CoreML
 import Foundation
 
 public enum ComputePolicy: String, Codable, CaseIterable, Sendable {
-    case cpuAndNeuralEngine, all, cpuOnly, cpuAndGPU
+    case requireANEPlan, cpuAndNeuralEngine, all, cpuOnly, cpuAndGPU
+
+    var permitsCPURetry: Bool { self != .requireANEPlan && self != .cpuOnly }
+
+    func checkPlan(neuralOperations: Int?) throws {
+        guard self == .requireANEPlan else { return }
+        guard let count = neuralOperations else {
+            throw BridgeError("Core ML could not report an ANE plan. This check requires macOS 14.4 or later.")
+        }
+        guard count > 0 else {
+            throw BridgeError("Core ML assigned no operations to the Neural Engine. Inference stopped. Try a different export format or context, or select CPU only.")
+        }
+    }
 
     var computeUnits: MLComputeUnits {
         switch self {
-        case .cpuAndNeuralEngine: return .cpuAndNeuralEngine
+        case .requireANEPlan, .cpuAndNeuralEngine: return .cpuAndNeuralEngine
         case .all: return .all
         case .cpuOnly: return .cpuOnly
         case .cpuAndGPU: return .cpuAndGPU
@@ -129,8 +141,9 @@ public actor InferenceEngine {
             throw ComputeFailure(error.localizedDescription)
         }
         try Task.checkCancellation()
-        let summary = await Self.describePlan(at: compiled.url, configuration: configuration)
+        let (summary, neuralOperations) = await Self.describePlan(at: compiled.url, configuration: configuration)
         try Task.checkCancellation()
+        try policy.checkPlan(neuralOperations: neuralOperations)
         let session = Session(policy: policy, compiled: compiled, model: model, plan: summary)
         cached = session
         return session
@@ -180,10 +193,10 @@ public actor InferenceEngine {
         }
     }
 
-    private static func describePlan(at url: URL, configuration: MLModelConfiguration) async -> String {
-        guard #available(macOS 14.4, *) else { return "Compute plans require macOS 14.4 or later." }
+    private static func describePlan(at url: URL, configuration: MLModelConfiguration) async -> (String, Int?) {
+        guard #available(macOS 14.4, *) else { return ("Compute plans require macOS 14.4 or later.", nil) }
         guard let plan = try? await MLComputePlan.load(contentsOf: url, configuration: configuration) else {
-            return "Core ML could not provide a compute plan."
+            return ("Core ML could not provide a compute plan.", nil)
         }
         var cpu = 0, gpu = 0, neuralEngine = 0
         func count(_ usage: MLComputePlan.DeviceUsage?) {
@@ -209,7 +222,7 @@ public actor InferenceEngine {
         default:
             break
         }
-        guard cpu + gpu + neuralEngine > 0 else { return "Core ML reported no device preferences." }
-        return "Preferred operations by device · Neural Engine \(neuralEngine) · GPU \(gpu) · CPU \(cpu)"
+        guard cpu + gpu + neuralEngine > 0 else { return ("Core ML reported no device preferences.", nil) }
+        return ("Preferred operations by device · Neural Engine \(neuralEngine) · GPU \(gpu) · CPU \(cpu)", neuralEngine)
     }
 }

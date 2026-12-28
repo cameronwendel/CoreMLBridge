@@ -4,6 +4,8 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+from .registry import implementation
+
 
 _CLASSIFIERS = {
     "bert": "BertForSequenceClassification",
@@ -19,8 +21,9 @@ def validate_config(raw: dict, task: str, length: int) -> None:
     if not isinstance(raw, dict):
         raise ValueError("Expected a model configuration in config.json.")
     family = raw.get("model_type")
-    if not isinstance(family, str) or family not in _CLASSIFIERS:
-        raise ValueError("This adapter supports BERT, DistilBERT and RoBERTa encoders.")
+    if not isinstance(family, str) or "vocab_size" not in raw and family not in _CLASSIFIERS:
+        raise ValueError("Expected a text encoder configuration with a vocabulary.")
+    heads = (_CLASSIFIERS[family],) if family in _CLASSIFIERS else implementation(family, task)
     if raw.get("is_decoder") or raw.get("is_encoder_decoder"):
         raise ValueError("Decoder checkpoints cannot be exported as text encoders.")
     if raw.get("quantization_config") is not None or raw.get("quantization") is not None:
@@ -43,7 +46,7 @@ def validate_config(raw: dict, task: str, length: int) -> None:
     if task == "classification":
         architectures = raw.get("architectures")
         if architectures and (
-            not isinstance(architectures, list) or _CLASSIFIERS[family] not in architectures
+            not isinstance(architectures, list) or not set(heads).intersection(architectures)
         ):
             raise ValueError("Choose a sequence classification model or switch to embedding.")
         labels = raw.get("id2label")
@@ -116,6 +119,14 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
     progress(f"Tracing a {length}-token {task} model")
     with torch.no_grad():
         traced = torch.jit.trace(wrapper, (ids, mask))
+        # Check a different token sequence and padding pattern to detect frozen traces.
+        probe = torch.arange(length, dtype=torch.int32).remainder(config.vocab_size)[None]
+        full = torch.ones_like(probe)
+        expected = wrapper(probe, full)
+        actual = traced(probe, full)
+        if (actual.ndim != 2 or actual.shape[0] != 1 or not torch.isfinite(actual).all()
+                or not torch.allclose(actual, expected, atol=1e-4, rtol=1e-3)):
+            raise ValueError("Encoder trace failed its shape or numerical check.")
     return traced, labels
 
 

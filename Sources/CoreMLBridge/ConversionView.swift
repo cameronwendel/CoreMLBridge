@@ -69,7 +69,7 @@ struct ConversionView: View {
             }
             .fixedSize()
             .help("Automatic uses ML Program when the full converter is installed. Smaller models can also use the lightweight exporter.")
-            Text("Use unquantized safetensors and a fast tokenizer. Supported families include BERT, DistilBERT, RoBERTa, GPT-2, Llama and Qwen2.")
+            Text("Use unquantized safetensors and a fast tokenizer. The full converter checks installed Transformers implementations for compatible text models.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .disabled(workspace.busy)

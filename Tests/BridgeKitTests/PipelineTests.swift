@@ -101,6 +101,17 @@ final class PipelineTests: XCTestCase {
         }
         let engine = TextPipeline()
         let noPython = Worker(interpreter: tmp, script: tmp)
+        do {
+            let strict = try await engine.run(model: model, text: sample, policy: .requireANEPlan, worker: noPython)
+            XCTAssertEqual(strict.policy, .requireANEPlan)
+            XCTAssertNil(strict.fallback)
+            print("Strict ANE plan accepted", strict.plan)
+        } catch let error as ComputeFailure {
+            print("Strict ANE load or prediction failed without retry", error.localizedDescription)
+        } catch let error as BridgeError {
+            XCTAssertTrue(error.message.contains("Neural Engine") || error.message.contains("ANE plan"))
+            print("Strict ANE plan rejected", error.message)
+        }
         for policy in [ComputePolicy.cpuOnly, .cpuAndNeuralEngine] {
             let report = try await engine.run(model: model, text: sample,
                                               comparison: "What did neural networks do before attention?",
