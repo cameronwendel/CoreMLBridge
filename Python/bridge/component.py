@@ -8,7 +8,7 @@ def reference(wrapper, sample):
         return wrapper(*(torch.from_numpy(x) for x in sample.values())).detach().cpu().numpy()
 
 
-def export(wrapper, samples, path, key, check=None):
+def export(wrapper, samples, path, key, check=None, ane_candidate=False):
     import torch
     import coremltools as ct
     import numpy as np
@@ -40,6 +40,17 @@ def export(wrapper, samples, path, key, check=None):
                         or (check is not None and not check(actual, target))):
                     raise ValueError(f"Reloaded {key} differs from the source.")
                 results.append(actual)
+            # A candidate is optional; original validated package remains the fallback.
+            try:
+                if not ane_candidate:
+                    raise ValueError("Candidate not enabled for this component")
+                from .ane_lowering import export_candidate
+                candidate_path = path.with_name(path.stem + ".ane.mlpackage")
+                export_candidate(traced, samples, candidate_path, key,
+                                 "float16" if precision == ct.precision.FLOAT16 else "float32",
+                                 check=check)
+            except Exception:
+                pass
             # Capture only after this component has passed saved-package parity.
             # A sidecar belongs to this specific package, not the entire model.
             graph_path = path.with_suffix(".graph.json")
