@@ -40,13 +40,35 @@ public actor BenchmarkRunner {
     public func run(model: LocalModel, text: String, media: URL? = nil, limit: Int = 8,
                     worker: Worker, background: Bool = false,
                     rotation: Int = 0,
+                    shortlist: [EngineChoice]? = nil, initialChallenger: EngineChoice? = nil,
                     progress: @escaping ProgressUpdate = { _ in }) async throws -> BenchmarkReport {
         let policies: [ComputePolicy] = [.cpuOnly, .cpuAndGPU, .cpuAndNeuralEngine, .all]
         var candidates = model.components.isEmpty ? [] : policies.map { ("coreml", $0) }
         if model.hasSource { candidates.append(("source", .cpuOnly)) }
-        if background && !candidates.isEmpty {
-            let offset = ((rotation % candidates.count) + candidates.count) % candidates.count
-            candidates = Array(candidates[offset...]) + Array(candidates[..<offset])
+        if !background, model.validated, let challenger = initialChallenger,
+           challenger.engine == "coreml", challenger.policy != .cpuOnly, policies.contains(challenger.policy) {
+            candidates.removeAll { $0.0 == "coreml" && $0.1 != .cpuOnly && $0.1 != challenger.policy }
+        }
+        if background, let shortlist {
+            let requested = Set(shortlist)
+            // The validated conversion was checked using CPU. Keep that
+            // reference first even if it is not one of the explored choices.
+            let reference = EngineChoice(engine: "coreml", policy: .cpuOnly)
+            candidates = candidates.filter { name, policy in
+                let choice = EngineChoice(engine: name, policy: policy)
+                return choice == reference || requested.contains(choice)
+            }
+            if let referenceIndex = candidates.firstIndex(where: { $0.0 == "coreml" && $0.1 == .cpuOnly }) {
+                let referenceCandidate = candidates.remove(at: referenceIndex)
+                candidates.insert(referenceCandidate, at: 0)
+            }
+        }
+        if background && shortlist == nil && !candidates.isEmpty {
+            let others = Array(candidates.dropFirst())
+            if !others.isEmpty {
+                let offset = ((rotation % others.count) + others.count) % others.count
+                candidates = [candidates[0]] + Array(others[offset...]) + Array(others[..<offset])
+            }
         }
         var results: [BenchmarkResult] = []
         var failures: [BenchmarkFailure] = []
@@ -86,7 +108,7 @@ public actor BenchmarkRunner {
                 }
                 let (cold, coldTime, firstReady) = try await timed()
                 if firstSuccess == nil { firstSuccess = .now }
-                if reference == nil {
+                if reference == nil && (model.components.isEmpty || (name == "coreml" && policy == .cpuOnly)) {
                     reference = cold.output
                     referenceValidated = model.validated
                 }
@@ -153,4 +175,23 @@ private actor ReadyTime {
     private var instant: ContinuousClock.Instant?
     func mark() { if instant == nil { instant = .now } }
     func value() -> ContinuousClock.Instant? { instant }
+}
+
+extension BenchmarkReport {
+    /// Preserve untested alternatives only within the same fixture. A failed
+    /// retry must evict the old successful row, including a previous winner.
+    public func refreshing(_ previous: BenchmarkReport?) -> BenchmarkReport {
+        guard let previous, previous.workload == workload else { return self }
+        let tested = Set(results.map { EngineChoice(engine: $0.engine, policy: $0.policy) } +
+                         failures.map { EngineChoice(engine: $0.engine, policy: $0.policy) })
+        let rows = results + previous.results.filter {
+            !tested.contains(EngineChoice(engine: $0.engine, policy: $0.policy))
+        }
+        let errors = failures + previous.failures.filter {
+            !tested.contains(EngineChoice(engine: $0.engine, policy: $0.policy))
+        }
+        return BenchmarkReport(results: rows, failures: errors,
+            recommended: rows.filter(\.qualified).min { $0.medianMilliseconds < $1.medianMilliseconds },
+            workload: workload, createdAt: createdAt)
+    }
 }

@@ -47,6 +47,10 @@ struct PerformanceView: View {
                     Button("Optimize now") { workspace.optimizeNow() }.disabled(workspace.busy)
                     Button("Reset measurements") { workspace.resetMeasurements() }.disabled(workspace.busy)
                 }
+                Text(workspace.routingReason).font(.caption).foregroundStyle(.secondary)
+                Button("Forget shared learning") { workspace.resetSharedLearning() }
+                    .disabled(workspace.busy)
+                    .help("Clear cross-model estimates while keeping per-model measurements and manual locks.")
                 Text(workspace.backgroundStatus).font(.callout).foregroundStyle(.secondary)
                 if let latest = workspace.lastTiming {
                     Text("Last request · \(latest.choice.title) · \(Int(latest.completionMilliseconds)) ms" + (latest.firstVisibleMilliseconds.map { " · first UI update \(Int($0)) ms" } ?? ""))
@@ -60,7 +64,7 @@ struct PerformanceView: View {
                     } else if !report.results.contains(where: \.qualified) {
                         Text("No validated winner for this comparison.").foregroundStyle(.secondary)
                     }
-                    Text(report.createdAt, style: .date).font(.caption).foregroundStyle(.secondary)
+                    Text("Last update · \(report.createdAt, style: .date) · Idle checks can retain earlier rows.").font(.caption).foregroundStyle(.secondary)
                     ForEach(Array(report.results.enumerated()), id: \.offset) { _, row in
                         VStack(alignment: .leading, spacing: 3) {
                             BenchmarkTiming(row: row)

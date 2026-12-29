@@ -65,6 +65,7 @@ final class Workspace {
     private(set) var backgroundStatus = "Waiting for a model."
     private(set) var partialText = ""
     private(set) var lastTiming: PerformanceObservation?
+    private var memory = RoutingMemory(environment: "")
     private var firstText: Double?
     var media: URL? { didSet { report = nil } }
     var performance = ModelPerformance() {
@@ -229,6 +230,7 @@ final class Workspace {
              python.deletingLastPathComponent().deletingLastPathComponent().appending(path: "lib/python3.11/site-packages")]
                 .map { String((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0) }
         let version = env.joined(separator: "|")
+        memory = RoutingMemory.load(defaults, environment: version)
         if version != state.environment {
             state.clearTimings()
             state.environment = version
@@ -274,11 +276,10 @@ final class Workspace {
         report = nil
     }
 
-    private var workload: String {
-        let bytes = text.utf8.count + comparison.utf8.count
-        let bucket = bytes < 128 ? "short" : bytes < 1024 ? "medium" : "long"
-        let limit = selectedModel?.details.task.generates == true ? tokenLimit : 1
-        return "\(performance.selectedPrecision ?? "original")/\(bucket)/\(limit)/\(!comparison.isEmpty)"
+    private func fingerprint(_ model: LocalModel) -> WorkloadFingerprint {
+        WorkloadFingerprint(model: model, textBytes: text.utf8.count + comparison.utf8.count,
+            paired: !comparison.isEmpty, tokenLimit: model.details.task.generates ? tokenLimit : 1,
+            media: media, precision: performance.selectedPrecision ?? "original")
     }
 
     var currentBenchmark: BenchmarkReport? {
@@ -286,9 +287,26 @@ final class Workspace {
         return performance.benchmark
     }
 
+    private func decision(_ context: WorkloadFingerprint) -> (choice: EngineChoice?, reason: String) {
+        memory.route(state: performance, report: currentBenchmark, key: context.key,
+                     features: context.features, generation: selectedModel?.details.task.generates == true)
+    }
+
     var recommendation: EngineChoice? {
-        performance.choice(workload: workload, generation: selectedModel?.details.task.generates == true,
-                           report: currentBenchmark)
+        guard let model = activeModel else { return performance.profile.manualLock }
+        return decision(fingerprint(model)).choice
+    }
+
+    var routingReason: String {
+        guard let model = activeModel else { return "Model unavailable" }
+        return decision(fingerprint(model)).reason
+    }
+
+    func resetSharedLearning() {
+        guard !busy else { return }
+        stopBackground()
+        memory = RoutingMemory(environment: performance.environment)
+        defaults.removeObject(forKey: RoutingMemory.storageKey)
     }
 
     func resetMeasurements() {
@@ -323,10 +341,35 @@ final class Workspace {
     private func benchmark(_ model: LocalModel, full: Bool, progress: @escaping ProgressUpdate) async throws -> BenchmarkReport {
         let fixture = try BenchmarkInput.media(for: model)
         defer { if let fixture { try? FileManager.default.removeItem(at: fixture) } }
-        let result = try await BenchmarkRunner().run(model: model, text: BenchmarkInput.text(for: model), media: fixture,
-            limit: min(model.details.length / 2, full ? 8 : 2), worker: worker, background: full, rotation: performance.rotation ?? 0, progress: progress)
+        let prompt = BenchmarkInput.text(for: model)
+        let limit = min(model.details.length / 2, full ? 8 : 2)
+        let original = model.folder == selectedModel?.folder
+        let features = WorkloadFingerprint(model: model, textBytes: prompt.utf8.count, paired: false,
+            tokenLimit: model.details.task.generates ? limit : 1, media: fixture,
+            precision: original ? "original" : model.details.format).features
+        let rotation = performance.rotation ?? 0
+        var shortlist: [EngineChoice]?
+        if full, original, !runningNow, automatic, rotation % 5 != 0,
+           let prior = performance.benchmark, let winner = prior.recommended, winner.qualified,
+           winner.warmMilliseconds.count >= 5 {
+            let eligible = prior.results.filter(\.qualified).map(\.choice)
+            var estimates: [EngineChoice: (milliseconds: Double, confidence: Double, samples: Int)] = [:]
+            for choice in eligible { estimates[choice] = memory.fixture.estimate(features: features, choice: choice) }
+            if eligible.count > 2 {
+                shortlist = Exploration.shortlist(eligible: eligible, incumbent: winner.choice,
+                                                   estimates: estimates, rotation: rotation)
+            }
+        }
+        let challenger = !full && automatic && currentBenchmark == nil && model.validated
+            ? memory.initialChallenger(features: features) : nil
+        if let challenger { await progress("Checking CPU and predicted challenger · " + challenger.title) }
+        let result = try await BenchmarkRunner().run(model: model, text: prompt, media: fixture,
+            limit: limit, worker: worker, background: full, rotation: rotation,
+            shortlist: shortlist, initialChallenger: challenger, progress: progress)
         try Task.checkCancellation()
-        return result
+        memory.learn(result, features: features)
+        memory.save(defaults)
+        return shortlist == nil ? result : result.refreshing(performance.benchmark)
     }
 
     private func measureInitial(_ model: LocalModel, progress: @escaping ProgressUpdate) async throws {
@@ -350,14 +393,14 @@ final class Workspace {
     func predict() {
         guard let model = activeModel else { error = "Selected copy unavailable. Choose the original model."; return }
         perform(.predict) { [self] progress in
-            let start = ProcessInfo.processInfo.systemUptime
             self.report = nil
             self.lastTiming = nil
             self.firstText = nil
             if self.automatic && self.currentBenchmark == nil && !model.components.isEmpty {
                 try await self.measureInitial(model, progress: progress)
             }
-            let measured = self.recommendation
+            let context = self.fingerprint(model)
+            let measured = self.decision(context).choice
             var choice = measured ?? self.defaultChoice
             if measured == nil && !model.components.isEmpty && model.validated &&
                 self.currentBenchmark?.results.contains(where: { $0.choice == choice && $0.quality.hasPrefix("Provisional") }) != true {
@@ -367,7 +410,7 @@ final class Workspace {
                 choice = EngineChoice(engine: "source", policy: .cpuOnly)
             }
             if measured == nil { self.record("Running without a validated comparison. No engine has been ranked.") }
-            let key = self.workload
+            let start = ProcessInfo.processInfo.systemUptime
             let eligible = self.currentBenchmark?.results.contains { $0.choice == choice && $0.qualified } == true
             do {
                 let result: RunReport
@@ -381,7 +424,7 @@ final class Workspace {
                     guard self.automatic, self.partialText.isEmpty, choice.engine == "coreml",
                           let original = self.selectedModel, original.hasSource else { throw error }
                     self.record("Core ML failed. Retrying with local PyTorch. " + error.localizedDescription)
-                    self.observe(choice, key: key, start: start, count: 0, success: false, eligible: false)
+                    self.observe(choice, context: context, start: start, count: 0, success: false, eligible: false)
                     choice = EngineChoice(engine: "source", policy: .cpuOnly)
                     result = try await self.pipeline.run(model: original, text: self.text, comparison: self.comparison,
                         limit: self.tokenLimit, policy: .cpuOnly, worker: self.worker, media: self.media,
@@ -392,19 +435,25 @@ final class Workspace {
                 let count: Int
                 if case .generation(_, let tokens, _) = result.output { count = max(1, tokens) } else { count = 1 }
                 let actual = EngineChoice(engine: choice.engine, policy: result.policy)
-                self.observe(actual, key: key, start: start, count: count, success: true,
-                             eligible: eligible && result.fallback == nil && choice == measured)
+                self.observe(actual, context: context, start: start, count: count, success: true,
+                             eligible: eligible && result.fallback == nil && choice == measured && actual == choice)
             } catch {
-                if !Task.isCancelled { self.observe(choice, key: key, start: start, count: 0, success: false, eligible: false) }
+                if !Task.isCancelled { self.observe(choice, context: context, start: start, count: 0, success: false, eligible: false) }
                 throw error
             }
         }
     }
 
-    private func observe(_ choice: EngineChoice, key: String, start: TimeInterval, count: Int, success: Bool, eligible: Bool) {
+    private func observe(_ choice: EngineChoice, context: WorkloadFingerprint, start: TimeInterval, count: Int, success: Bool, eligible: Bool) {
+        let key = context.key
         let value = PerformanceObservation(choice: choice, workload: key,
             completionMilliseconds: (ProcessInfo.processInfo.systemUptime - start) * 1000,
             firstVisibleMilliseconds: firstText, outputItems: count, succeeded: success, qualified: eligible)
+        if eligible || !success {
+            memory.live.record(features: context.features, choice: choice,
+                               milliseconds: value.completionMilliseconds, succeeded: success)
+            memory.save(defaults)
+        }
         lastTiming = value
         performance.profile.observations = Array((performance.profile.observations + [value]).suffix(96))
         let recent = performance.profile.observations.filter { $0.workload == key && $0.choice == choice }
