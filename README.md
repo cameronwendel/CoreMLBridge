@@ -2,6 +2,13 @@
 
 CoreMLBridge imports Hugging Face checkpoints into a local Mac library, converts compatible model components to Core ML, and compares execution options on the current machine. SwiftUI hosts the interface. The Python worker captures and validates graphs, handles media processors and can run a retained source checkpoint with PyTorch on CPU.
 
+**Development status: early-stage / experimental.** The long-term goal is broadly
+compatible Hugging Face conversion, verified Core ML execution and intelligent
+use of Apple Silicon, including the Neural Engine. Today, coverage is limited
+to validated paths and experimental fallbacks. There is no universal conversion
+or hardware acceleration guarantee yet. See the [roadmap](ROADMAP.md),
+[validation record](VALIDATION.md) and [contributor guide](CONTRIBUTING.md).
+
 ## Build and run
 
 Use an Apple Silicon Mac with macOS 14 or later, Xcode with Swift 5.10 or later, and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root.
