@@ -115,7 +115,7 @@ def _features(processor, samples, rate):
                        return_tensors="np").input_features.astype(np.float32))
 
 
-def prepare(folder, output, length, progress):
+def prepare(folder, output, length, progress, *, enable_cache=False):
     import torch
     from .modalities import load
     processor, model = load(folder, "speechRecognition")
@@ -148,6 +148,12 @@ def prepare(folder, output, length, progress):
         shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
         shutil.rmtree(output / "Decoder.mlpackage", ignore_errors=True)
         raise
+    if enable_cache:
+        try:
+            from .whisper_cache import convert as convert_cache
+            settings["cache"] = convert_cache(model, memories, settings, output / "DecoderCache.mlpackage", progress)
+        except Exception as exc:
+            progress(f"Whisper cache unavailable; using full decoder: {str(exc)[:180]}")
     return settings
 
 
@@ -170,23 +176,55 @@ def run(request, manifest):
     if policy not in units:
         raise ValueError("Strict ANE plans are unavailable in this runtime.")
     ids = list(settings["prompt"])
-    core = request["engine"] == "coreml"
+    use_cache = request["engine"] == "coreml-kv"
+    core = request["engine"] in ("coreml", "coreml-kv")
     if core:
         if not manifest["validated"]:
             raise ValueError("Unvalidated Whisper packages.")
-        encoder, decoder = [ct.models.MLModel(str(folder / name), compute_units=units[policy])
-                            for name in ("Model.mlpackage", "Decoder.mlpackage")]
+        encoder = ct.models.MLModel(str(folder / "Model.mlpackage"), compute_units=units[policy])
+        decoder = None if use_cache else ct.models.MLModel(str(folder / "Decoder.mlpackage"), compute_units=units[policy])
     else:
         _, model = load(folder / "source", "speechRecognition")
         encoder, decoder = _stages(model, settings["length"])
     features = _features(processor, audio, rate)
     memory = encoder.predict(features)["hidden_states"] if core else reference(encoder, features)
+    cache_decoder = None
+    cache = None
+    if use_cache and not np.isfinite(memory).all():
+        raise ValueError("Non-finite Whisper encoder output.")
+    if core and use_cache:
+        info = settings.get("cache", {})
+        shape = info.get("cache_shape")
+        if (manifest.get("validatedVariants", {}).get("coreml-kv") != "DecoderCache.mlpackage"
+                or info.get("package") != "DecoderCache.mlpackage" or info.get("mode") != "explicit"
+                or info.get("context_length") != settings["length"] or info.get("cache_dtype") != "float32"
+                or not isinstance(shape, list) or len(shape) != 4
+                or any(type(x) is not int or x <= 0 for x in shape)
+                or shape[2] != settings["length"] or np.prod(shape, dtype=object) * 4 > 512 * 1024 * 1024):
+            raise ValueError("Invalid or unvalidated Whisper cache metadata.")
+        cache_decoder = ct.models.MLModel(str(folder / "DecoderCache.mlpackage"), compute_units=units[policy])
+        cache = np.zeros(shape, dtype=np.float32)
     cached = (_CachedSourceDecoder(model, memory, settings["length"])
               if not core and request.get("validateDecoderCache") is True else None)
     generated = []
+    cache_position = 0
     for _ in range(min(request["limit"], settings["length"] - len(ids))):
         inputs = _step(ids, memory, settings["length"], settings["pad"])
-        scores = decoder.predict(inputs)["logits"] if core else reference(decoder, inputs)
+        if cache_decoder is not None:
+            scores = None
+            while cache_position < len(ids):
+                output = cache_decoder.predict({"input_ids": np.array([[ids[cache_position]]], dtype=np.int32),
+                    "position": np.array([cache_position], dtype=np.int32), "memory": memory, "cache": cache})
+                scores, next_cache = output["logits"], output["cache_out"]
+                if (next_cache.shape != cache.shape or not np.isfinite(scores).all()
+                        or not np.isfinite(next_cache).all()):
+                    raise ValueError("Invalid Whisper cache output.")
+                cache = next_cache
+                cache_position += 1
+            if scores is None:
+                raise ValueError("Whisper cache prefix did not advance.")
+        else:
+            scores = decoder.predict(inputs)["logits"] if core else reference(decoder, inputs)
         if cached is not None:
             scores = cached.scores(ids, scores, settings, not generated)
         token = _next(scores, settings, not generated)
@@ -197,6 +235,9 @@ def run(request, manifest):
     result = dict(text=processor.tokenizer.decode(generated, skip_special_tokens=True), outputTokens=len(generated),
                   elapsedMilliseconds=(time.perf_counter()-start)*1000,
                   plan=("Core ML encoder and decoder, ANE unverified" if core else "PyTorch CPU") + " · greedy English transcription")
+    if use_cache:
+        result["cacheExecution"] = "used"
+        result["plan"] = "Core ML encoder and explicit-cache decoder, ANE unverified · greedy English transcription"
     if cached is not None:
         result["cacheValidation"] = ("fallback" if not cached.enabled else
                                      "matched" if cached.used else "not-run")
