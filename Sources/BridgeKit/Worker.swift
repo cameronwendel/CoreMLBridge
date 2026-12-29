@@ -378,6 +378,8 @@ actor PersistentWorkerSession {
     private var output: Pipe?
     private var reader: Task<Void, Never>?
     private var pending: [String: CheckedContinuation<SessionReply, Error>] = [:]
+    private var deadlines: [String: Task<Void, Never>] = [:]
+    private let requestTimeoutNanoseconds: UInt64
     private var writeTail: Task<Void, Never>?
     private var writeTokens: [String: PipeCancellation] = [:]
     private var writingID: String?
@@ -385,12 +387,14 @@ actor PersistentWorkerSession {
     private var nextID = 0
     private var shuttingDown = false
 
-    init(interpreter: URL, script: URL) {
+    init(interpreter: URL, script: URL, requestTimeoutNanoseconds: UInt64 = 600_000_000_000) {
         self.interpreter = interpreter
         self.script = script
+        self.requestTimeoutNanoseconds = requestTimeoutNanoseconds
     }
 
     deinit {
+        for deadline in deadlines.values { deadline.cancel() }
         reader?.cancel()
         if let process, process.isRunning { process.terminate() }
     }
@@ -436,6 +440,7 @@ actor PersistentWorkerSession {
         shuttingDown = true
         let waiting = pending
         pending.removeAll()
+        cancelDeadlines()
         for continuation in waiting.values { continuation.resume(throwing: CancellationError()) }
         guard let process, process.isRunning else {
             cleanup()
@@ -468,22 +473,33 @@ actor PersistentWorkerSession {
         let reply = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SessionReply, Error>) in
                 pending[request.requestId] = continuation
+                let id = request.requestId
+                let gen = generation
+                deadlines[id] = Task { [weak self, requestTimeoutNanoseconds] in
+                    do { try await Task.sleep(nanoseconds: requestTimeoutNanoseconds) }
+                    catch { return }
+                    await self?.expire(requestId: id, generation: gen)
+                }
                 do {
                     try enqueue(request, requestID: request.requestId)
                 } catch PersistentWorkerFailure.undelivered(let message) {
                     pending[request.requestId] = nil
+                    deadlines.removeValue(forKey: request.requestId)?.cancel()
                     continuation.resume(throwing: PersistentWorkerFailure.undelivered(message))
                 } catch PersistentWorkerFailure.transport(let message) {
                     // A failed/partial stdin write may still have been
                     // accepted by Python, so this is indeterminate: never
                     // remap it to undelivered or fall back to one-shot.
                     pending[request.requestId] = nil
+                    deadlines.removeValue(forKey: request.requestId)?.cancel()
                     continuation.resume(throwing: PersistentWorkerFailure.transport(message))
                 } catch PersistentWorkerFailure.classified(let message) {
                     pending[request.requestId] = nil
+                    deadlines.removeValue(forKey: request.requestId)?.cancel()
                     continuation.resume(throwing: PersistentWorkerFailure.classified(message))
                 } catch {
                     pending[request.requestId] = nil
+                    deadlines.removeValue(forKey: request.requestId)?.cancel()
                     continuation.resume(throwing: PersistentWorkerFailure.transport(error.localizedDescription))
                 }
             }
@@ -498,6 +514,7 @@ actor PersistentWorkerSession {
 
     private func cancel(requestId: String) {
         guard let continuation = pending.removeValue(forKey: requestId) else { return }
+        deadlines.removeValue(forKey: requestId)?.cancel()
         continuation.resume(throwing: CancellationError())
         if let token = writeTokens.removeValue(forKey: requestId) {
             token.cancel()
@@ -508,6 +525,20 @@ actor PersistentWorkerSession {
         } else {
             try? enqueue(SessionRequest(op: "session_cancel", requestId: requestId), requestID: nil)
         }
+    }
+
+    private func expire(requestId: String, generation gen: Int) {
+        guard gen == generation, let continuation = pending.removeValue(forKey: requestId) else { return }
+        deadlines.removeValue(forKey: requestId)?.cancel()
+        // Delivery may already have occurred. Do not retry, and discard this
+        // daemon so a late reply or an incomplete write cannot corrupt reuse.
+        continuation.resume(throwing: PersistentWorkerFailure.transport("Persistent worker request timed out; its outcome is unknown."))
+        handleTermination(generation: gen)
+    }
+
+    private func cancelDeadlines() {
+        for task in deadlines.values { task.cancel() }
+        deadlines.removeAll()
     }
 
     private func ensureProcess() throws {
@@ -565,6 +596,7 @@ actor PersistentWorkerSession {
                 guard let reply = try? decoder.decode(SessionReply.self, from: line),
                       let id = reply.requestId,
                       let continuation = pending.removeValue(forKey: id) else { continue }
+                deadlines.removeValue(forKey: id)?.cancel()
                 continuation.resume(returning: reply)
             }
         } catch {
@@ -578,6 +610,7 @@ actor PersistentWorkerSession {
         generation += 1
         let waiting = pending
         pending.removeAll()
+        cancelDeadlines()
         for continuation in waiting.values {
             continuation.resume(throwing: PersistentWorkerFailure.transport("Persistent worker exited unexpectedly."))
         }
@@ -634,6 +667,7 @@ actor PersistentWorkerSession {
         } catch {
             guard gen == generation else { return }
             if let requestID, let continuation = pending.removeValue(forKey: requestID) {
+                deadlines.removeValue(forKey: requestID)?.cancel()
                 continuation.resume(throwing: PersistentWorkerFailure.transport("Persistent worker write failed: \(error.localizedDescription)"))
             }
             handleTermination(generation: gen)

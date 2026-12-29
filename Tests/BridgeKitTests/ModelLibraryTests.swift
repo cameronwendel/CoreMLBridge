@@ -60,6 +60,15 @@ final class ModelLibraryTests: XCTestCase {
         return folder
     }
 
+    func testExistingSchemaTwoRecordWithoutStatusRemainsReadable() throws {
+        let folder = try writeRecord(name: "schema-two-compatibility",
+                                     json: baseJSON(schema: 2, validated: false, components: ["Model.mlpackage"]),
+                                     package: true, tokenizer: true)
+        let model = try LocalModel(folder: folder)
+        XCTAssertEqual(model.status, "full")
+        XCTAssertFalse(model.validated)
+    }
+
     /// (a) P-03a pairing test: an explicit blocked schema-1 record with
     /// `components=[]` and no tokenizer/package decodes (blocked returns
     /// before the tokenizer/component checks), lists in the library scan,

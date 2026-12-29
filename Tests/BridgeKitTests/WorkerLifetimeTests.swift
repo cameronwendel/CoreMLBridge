@@ -12,6 +12,55 @@ final class WorkerLifetimeTests: XCTestCase {
         return (root, script)
     }
 
+    func testPersistentTimeoutStopsDaemonWithoutRetryAndAllowsFreshSession() async throws {
+        let (root, script) = try fixture("""
+        import json, os, sys, time
+        request = json.loads(sys.stdin.readline())
+        if not os.path.exists('received'):
+            open('received', 'w').write(request['requestId'])
+            time.sleep(30)
+        else:
+            print(json.dumps({'requestId': request['requestId'], 'result': {'unloaded': 7}}), flush=True)
+            time.sleep(30)
+        """)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = PersistentWorkerSession(interpreter: URL(fileURLWithPath: "/usr/bin/python3"), script: script,
+                                              requestTimeoutNanoseconds: 500_000_000)
+        let start = Date()
+        do {
+            _ = try await session.unload(folder: nil)
+            XCTFail("Expected an indeterminate transport timeout")
+        } catch PersistentWorkerFailure.transport(let message) {
+            XCTAssertTrue(message.contains("timed out"))
+        } catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("received").path))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
+        let value = try await session.unload(folder: nil)
+        XCTAssertEqual(value, 7)
+        await session.shutdown()
+    }
+
+    func testShutdownCancelsPendingPersistentRequest() async throws {
+        let (root, script) = try fixture("""
+        import sys, time
+        sys.stdin.readline()
+        open('ready', 'w').close()
+        time.sleep(30)
+        """)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = PersistentWorkerSession(interpreter: URL(fileURLWithPath: "/usr/bin/python3"), script: script,
+                                              requestTimeoutNanoseconds: 5_000_000_000)
+        let pending = Task { try await session.unload(folder: nil) }
+        let deadline = Date().addingTimeInterval(3)
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("ready").path), Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("ready").path))
+        await session.shutdown()
+        do { _ = try await pending.value; XCTFail("Expected cancellation") }
+        catch is CancellationError { } catch { XCTFail("Unexpected error: \(error)") }
+    }
+
     func testOneShotDoesNotWaitForInheritedStdoutAfterWorkerExit() async throws {
         let (root, script) = try fixture("""
         import json, os, sys, time
