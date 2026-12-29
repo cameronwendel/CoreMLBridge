@@ -3,6 +3,45 @@ import XCTest
 @testable import BridgeKit
 
 final class InferenceTests: XCTestCase {
+    func testCacheFiniteValidationHandlesContiguousAndPaddedArrays() throws {
+        let contiguous = try MLMultiArray(shape: [2, 2], dataType: .float32)
+        for index in 0..<4 { contiguous[index] = NSNumber(value: index) }
+        XCTAssertTrue(cacheValuesAreFinite(contiguous))
+        contiguous[3] = NSNumber(value: Float.infinity)
+        XCTAssertFalse(cacheValuesAreFinite(contiguous))
+
+        let storage = UnsafeMutablePointer<Float>.allocate(capacity: 6)
+        storage.initialize(from: [1, 2, .nan, 3, 4, .nan], count: 6)
+        let padded = try MLMultiArray(dataPointer: storage, shape: [2, 2], dataType: .float32,
+                                      strides: [3, 1], deallocator: { $0.deallocate() })
+        XCTAssertTrue(cacheValuesAreFinite(padded), "Padding is not a logical cache value")
+        storage[4] = .nan
+        XCTAssertFalse(cacheValuesAreFinite(padded))
+    }
+
+    func testRealCacheMatchesBaselineAndResets() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_GPT_DIR"] else {
+            throw XCTSkip("Set BRIDGE_TEST_GPT_DIR to a validated local GPT import")
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let cachedEngine = InferenceEngine()
+        let baseline = InferenceEngine()
+        // Returning to the first sequence checks that session state does not leak.
+        for sequence: [Int32] in [[464, 3139, 286], [40, 1842], [464, 3139, 286]] {
+            let decoder = try await cachedEngine.beginGeneration(
+                package: folder.appending(path: "StatefulDecoder.mlpackage"), policy: .cpuOnly, context: 16)
+            for end in 1...sequence.count {
+                let cached = try await decoder.append(sequence[end - 1])
+                let ids = Array(sequence.prefix(end)) + Array(repeating: 0, count: 16 - end)
+                let mask = Array(repeating: Int32(1), count: end) + Array(repeating: Int32(0), count: 16 - end)
+                let direct = try await baseline.predict(package: folder.appending(path: "Model.mlpackage"),
+                                                        inputIDs: ids, attentionMask: mask, output: "logits", policy: .cpuOnly)
+                XCTAssertEqual(cached.values.indices.max(by: { cached.values[$0] < cached.values[$1] }),
+                               direct.values.indices.max(by: { direct.values[$0] < direct.values[$1] }))
+            }
+        }
+    }
+
     func testStrictANEPlan() {
         let strict = ComputePolicy.requireANEPlan
         XCTAssertEqual(strict.computeUnits, .cpuAndNeuralEngine)

@@ -41,6 +41,29 @@ struct ComputeFailure: LocalizedError {
     init(_ message: String) { self.message = message }
 }
 
+/// Avoid materializing a second full cache on the common contiguous path.
+/// Strided Core ML arrays still need logical-value iteration, excluding padding.
+func cacheValuesAreFinite(_ array: MLMultiArray) -> Bool {
+    guard array.dataType == .float32 else { return false }
+    var expected = 1
+    var contiguous = true
+    for axis in array.shape.indices.reversed() {
+        let size = array.shape[axis].intValue
+        if size > 1 && array.strides[axis].intValue != expected { contiguous = false }
+        let (next, overflow) = expected.multipliedReportingOverflow(by: size)
+        if overflow { contiguous = false; break }
+        expected = next
+    }
+    if contiguous {
+        return array.withUnsafeBytes { bytes in
+            let values = bytes.bindMemory(to: Float.self)
+            guard values.count >= array.count else { return false }
+            return values.prefix(array.count).allSatisfy(\.isFinite)
+        }
+    }
+    return MLShapedArray<Float>(converting: array).scalars.allSatisfy(\.isFinite)
+}
+
 public actor InferenceEngine {
     private var compilation: CompiledPackage?
     private var cached: Session?
@@ -172,7 +195,7 @@ public actor InferenceEngine {
                 throw BridgeError("Invalid cache returned by the decoder.")
             }
             // Validate logical values, excluding padding in a strided buffer.
-            guard MLShapedArray<Float>(converting: updated).scalars.allSatisfy(\.isFinite) else {
+            guard cacheValuesAreFinite(updated) else {
                 throw ComputeFailure("Non-finite decoder cache.")
             }
             cache = updated
