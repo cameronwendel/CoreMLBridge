@@ -27,6 +27,37 @@ Run with the project's configured Python (`scripts/setup.sh` installs dependenci
 
 The probe prints a PID only after model loading. If the prediction is too brief to attribute, increase the repeat count and trace that interval. The JSON `outcome` is `blocked` if the model, reference, Python dependencies, execution or comparison fails. An unavailable instrument, lack of permissions, ambiguous trace, or unsupported feature means **ANE unverified**, with the reason; it is not evidence of no ANE activity. The script does not launch Instruments or request elevated privileges.
 
+### Process-launched command-line capture
+
+On a Mac where `xcrun xctrace list devices` lists the local device, the Core AI
+template can launch the probe directly. Use a fresh evidence directory outside
+the repository. Substitute the validated fixture paths and revision; use the
+same values and repeat count in both runs. For example, for each `POLICY` in
+`cpu` and `cpu-ane` run separately:
+
+```sh
+xcrun xctrace record --template 'Core AI' --no-prompt \
+  --output "$EVIDENCE/$POLICY.trace" --target-stdout "$EVIDENCE/$POLICY.stdout" \
+  --launch -- "$PWD/.venv/bin/python" "$PWD/scripts/ane-probe.py" \
+  --package "$PACKAGE" --inputs "$INPUTS" --expected "$EXPECTED" \
+  --revision "$REVISION" --component "$COMPONENT" --policy "$POLICY" \
+  --wait 2 --repeat 15000 --record "$EVIDENCE/$POLICY.json"
+scripts/ane-trace-export.sh "$EVIDENCE/$POLICY.trace" "$EVIDENCE/$POLICY-export" --with-tables
+```
+
+The launch target is the probe, but a template can include device-wide
+channels; process launch by itself does not attribute their events. Inspect
+the exported tables, prediction interval and control as above. Keep the
+trace, stdout, JSON and exports private and outside Git. The export helper
+resolves destination aliases and refuses destinations inside a Git worktree.
+
+On 2026-12-29, an attempted process-launched Core AI recording from this
+environment failed before the probe launched: xctrace could not connect to
+DTServiceHub and reported a MAC policy error; its device list was empty.
+Neither a CPU control nor CPU + NE trace was produced. Placement from that
+attempt is **unverified**; retry from an environment where the local device
+is available, without treating this failure as evidence about ANE execution.
+
 ## Report
 
 Keep the two JSON records, reference provenance and trace paths together. Record package/input/reference digests, exact model revision, component, device, OS, Core ML Tools version, policy, input shape, validation tolerances, profiling date and trace interval. The tool refuses to overwrite an existing record. Report one of these outcomes **for each component and configuration**:

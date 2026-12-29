@@ -52,16 +52,26 @@ if [ ! -d "$trace" ]; then
     exit 2
 fi
 
-# Refuse to write anywhere inside a git repository (trace exports are
-# gitignored local evidence and must never be committed).
+# Resolve symlinks and '..' before checking containment. Also inspect the
+# destination's nearest existing ancestor: it may be a third repository,
+# unrelated to either the trace or the current working directory.
 trace_repo=$(git -C "$(dirname "$trace")" rev-parse --show-toplevel 2>/dev/null || true)
 cwd_repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
-case "$out_dir" in
-    /*) out_abs="$out_dir" ;;
-    *)  out_abs="$(pwd)/$out_dir" ;;
-esac
-for repo_root in "$trace_repo" "$cwd_repo"; do
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "$prog: python3 is required to resolve the output path safely" >&2
+    exit 1
+fi
+out_abs=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$out_dir")
+ancestor=$out_abs
+while [ ! -d "$ancestor" ]; do
+    parent=$(dirname "$ancestor")
+    [ "$parent" != "$ancestor" ] || break
+    ancestor=$parent
+done
+out_repo=$(git -C "$ancestor" rev-parse --show-toplevel 2>/dev/null || true)
+for repo_root in "$trace_repo" "$cwd_repo" "$out_repo"; do
     [ -n "$repo_root" ] || continue
+    repo_root=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$repo_root")
     case "$out_abs/" in
         "$repo_root"/*)
             echo "$prog: refusing OUTPUT_DIR inside git repository: $repo_root" >&2
@@ -69,6 +79,7 @@ for repo_root in "$trace_repo" "$cwd_repo"; do
             exit 2 ;;
     esac
 done
+out_dir=$out_abs
 
 if ! command -v xcrun >/dev/null 2>&1; then
     echo "$prog: xcrun not found; export BLOCKED (no Xcode command line tools)" >&2
