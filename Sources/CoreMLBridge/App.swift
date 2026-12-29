@@ -290,15 +290,24 @@ struct ActionRow: View {
 
 struct SettingsView: View {
     @Bindable var workspace: Workspace
+    @State private var confirmInstall = false
 
     var body: some View {
         Form {
             Section {
+                if Bundle.main.bundleURL.pathExtension == "app" {
+                    Button("Install full converter…") { confirmInstall = true }
+                        .disabled(workspace.installingRuntime)
+                    if workspace.installingRuntime { ProgressView().controlSize(.small) }
+                    if let message = workspace.installationMessage {
+                        Text(message).font(.callout).textSelection(.enabled)
+                    }
+                }
                 location(workspace.python, "Python interpreter", directory: false, apply: workspace.setPython)
             } header: {
                 Text("Converter")
             } footer: {
-                Text("Run scripts/setup.sh in the checkout to install the converter with uv. For a custom environment, choose its bin/python executable.")
+                Text("Install the full converter or choose an existing Python interpreter. The app stores its managed environment in Application Support.")
             }
             Section("Optimization") {
                 OptimizationSettingsView(settings: $workspace.optimizationSettings)
@@ -313,7 +322,13 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 680, height: 700)
-        .disabled(workspace.busy)
+        .disabled(workspace.busy || workspace.installingRuntime)
+        .confirmationDialog("Install the full converter?", isPresented: $confirmInstall) {
+            Button("Download and install") { workspace.installRuntime() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Downloads Python and the locked converter packages over the internet. This can require several GB of disk space. No model weights are downloaded. The installation is stored in your Application Support folder.")
+        }
     }
 
     private func location(_ url: URL, _ title: String, directory: Bool, apply: @escaping (URL?) -> Void) -> some View {

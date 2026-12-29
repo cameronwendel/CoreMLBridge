@@ -29,7 +29,7 @@ struct Locations {
             base.deleteLastPathComponent()
         }
         let resources = bundle.bundleURL.pathExtension == "app" ? bundle.resourceURL : nil
-        let project = checkout ?? support
+        let project = resources == nil ? (checkout ?? support) : support
         return Locations(script: (resources ?? project).appending(path: "Python/worker.py"),
                          python: project.appending(path: ".venv/bin/python"),
                          models: project.appending(path: "Models", directoryHint: .isDirectory))
@@ -110,6 +110,42 @@ final class Workspace {
     }
     private(set) var python: URL
     private(set) var library: URL
+    private(set) var installingRuntime = false
+    private(set) var installationMessage: String?
+
+    func installRuntime() {
+        guard !busy, !installingRuntime, let resources = Bundle.main.resourceURL,
+              Bundle.main.bundleURL.pathExtension == "app" else { return }
+        installingRuntime = true
+        installationMessage = "Downloading and installing the converter. This may take several minutes."
+        let support = URL.applicationSupportDirectory.appending(path: "CoreMLBridge")
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> String? in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/bash")
+                process.arguments = [resources.appending(path: "install-runtime.sh").path, resources.path, support.path]
+                let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+                guard FileManager.default.createFile(atPath: log.path, contents: nil),
+                      let handle = try? FileHandle(forWritingTo: log) else { return "Could not create the installation log." }
+                defer { try? handle.close(); try? FileManager.default.removeItem(at: log) }
+                process.standardOutput = handle
+                process.standardError = handle
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    if process.terminationStatus == 0 { return nil }
+                    let output = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+                    return "Installation failed. Check your internet connection and free disk space, then retry.\n" + String(output.suffix(6000))
+                } catch { return "Could not start installer: " + error.localizedDescription }
+            }.value
+            installingRuntime = false
+            if let result { installationMessage = result }
+            else {
+                setPython(nil)
+                installationMessage = "Converter installed and verified."
+            }
+        }
+    }
 
     init(locations: Locations = .current, defaults: UserDefaults = .standard) {
         self.locations = locations

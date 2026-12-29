@@ -54,7 +54,7 @@ from tokenizers import Tokenizer
 
 print(f"Worker Python {sys.version.split()[0]} at {sys.executable}")
 if find_spec("coremltools") is None:
-    if sys.argv[1] == "full":
+    if sys.argv[1] in ("full", "--check"):
         raise SystemExit("Full setup requires coremltools. Check the uv sync output.")
     print("Direct NumPy conversion and tokenization available. ML Program export requires full setup.")
 else:

@@ -15,6 +15,25 @@ mkdir -p "$app/Contents/MacOS" "$resources/Python/bridge"
 install -m 755 "$bin/CoreMLBridge" "$app/Contents/MacOS/"
 cp scripts/Info.plist "$app/Contents/"
 cp LICENSE "$resources/"
+# Bundle uv so a clean Mac does not need Homebrew or a terminal. The build
+# machine must provide a native arm64 uv executable.
+uv_bin=${UV_BIN:-$(command -v uv || true)}
+if [[ -z "$uv_bin" || ! -x "$uv_bin" ]]; then
+    echo "uv is required to build the installable app; set UV_BIN to its executable." >&2
+    exit 1
+fi
+if [[ $("$uv_bin" --version) != "uv 0.9.16" ]]; then
+    echo "Build requires uv 0.9.16 so the bundled binary and license match." >&2
+    exit 1
+fi
+if ! /usr/bin/lipo -verify_arch arm64 "$uv_bin"; then
+    echo "The bundled uv must support arm64: $uv_bin" >&2
+    exit 1
+fi
+install -m 755 "$uv_bin" "$resources/uv"
+cp scripts/licenses/uv-MIT.txt "$resources/uv-LICENSE-MIT.txt"
+cp pyproject.toml uv.lock "$resources/"
+cp scripts/setup.sh scripts/install-runtime.sh "$resources/"
 cp Python/worker.py "$resources/Python/"
 cp Python/bridge/*.py "$resources/Python/bridge/"
 swift scripts/icon.swift "$resources/Bridge.icns"

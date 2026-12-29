@@ -112,7 +112,7 @@ struct ConversionView: View {
 
         if !workspace.configured || workspace.preview?.format == "needs-tools" {
             HStack {
-                Label("Run scripts/setup.sh in the project or choose a configured Python interpreter.",
+                Label("Install the full converter or choose a configured Python interpreter in Settings.",
                       systemImage: "wrench.and.screwdriver")
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
