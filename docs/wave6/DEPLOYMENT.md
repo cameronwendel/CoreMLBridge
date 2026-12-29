@@ -24,14 +24,38 @@ A manual run or benchmark must surface a failure without crediting a fallback.
   convolutions. Its input and output contract matches the original package.
   The manifest lists optional packages under `validatedVariants`. Developer
   export includes the available validated packages.
-- Mamba, Jamba and Qwen2-MoE use fixed-context generation. Expert models
-  preserve routing weights while evaluating all experts. Export is capped at
-  eight experts and an expert count times layer count of 32. Larger supported
-  models may use local source execution. Jamba and Qwen2-MoE evidence is from
-  small generated checkpoints. Production-size expert models, Qwen3.5 and
-  Granite Hybrid remain unverified.
+- Mamba, Jamba, Qwen2-MoE and Granite hybrid use fixed-context generation.
+  Small expert graphs evaluate all experts and apply router weights, up to
+  eight experts and 32 experts times layers. Larger Qwen2-MoE graphs can
+  gather selected gate, up and down matrices. This path limits the model to
+  64 experts, four active experts, 32 layers, one billion routed parameters
+  and 32 million gathered values per layer. Context length counts toward
+  this budget. The ML Program uses FP32 math and packs expert constants
+  into FP16 only when every value survives a round trip. The exporter
+  skips a duplicate layout for Qwen2-MoE imports over one billion bytes.
+  A source alternative remains possible outside the limits.
+- Granite hybrid supports one state group, no routed experts and up to
+  256 positions. The implementation expresses zero-state Mamba2 recurrence
+  using causal matrix products and retains the attention blocks.
+  Jamba testing used generated fixtures. Qwen3.5 and the larger Granite
+  expert models remain unverified.
 
 ## M1 checks
+
+Two additional pretrained decoders ran at context eight, CPU only. The
+saved packages matched the source on prefix probes and on four generated
+tokens for each of three prompts. The ranges below are the medians of five
+warm four-token runs per prompt, excluding tokenization and model loading.
+These are smoke tests, not long-context or task-quality measurements.
+
+| Model | Revision | Median range |
+| --- | --- | --- |
+| ibm-granite/granite-4.0-h-350m | `3b17b717b8f2f5d305b0a92c1491e239aeda19c8` | 236–263 ms |
+| artorialabs/MiniIndo-1B-A100M-MoE | `097cc47593a530f94812031348b4f965fdc90324` | 1,165–1,314 ms |
+
+MiniIndo routed two of 38 experts per position across 24 layers. Before the
+gather implementation it ran only through the source alternative. An
+eight-token export fits its gather budget. A 128-token export exceeds it.
 
 DistilGPT2 at revision `2290a62682d06624634c1f46a6ad5be0f47f38aa` used a
 16-token direct baseline and the FP32 cache after FP16 failed. All four greedy

@@ -37,9 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Python 3.11 (YAML parser only)
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Install the YAML parser pinned in uv.lock (no model artifacts)
@@ -55,10 +55,10 @@ jobs:
 
   portable-python-swift:
     name: Offline Python + Swift tests (macOS arm64 runner)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Record runner environment (run label only, not owner hardware)
         run: |
           uname -a
@@ -66,8 +66,12 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           swift --version
           xcrun --show-sdk-version || true
-      - name: Install uv if missing (command suggested by scripts/setup.sh)
-        run: command -v uv >/dev/null 2>&1 || brew install uv
+      - name: Install the pinned arm64 uv executable
+        run: |
+          python3 -m venv "$RUNNER_TEMP/packer"
+          echo 'uv==0.9.16 --hash=sha256:ac60c04510e4710370762c8d7f9382f269b881efacc4262e2229ef27df39441c' > "$RUNNER_TEMP/packer.txt"
+          "$RUNNER_TEMP/packer/bin/python" -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/packer.txt"
+          echo "$RUNNER_TEMP/packer/bin" >> "$GITHUB_PATH"
       - name: Full documented setup (PyPI dependencies only; Hub stays offline)
         run: ./scripts/setup.sh
       # BRIDGE_TEST_SNAPSHOT and BRIDGE_OFFLINE_MODEL are intentionally
@@ -81,10 +85,16 @@ jobs:
 
   bundle-smoke:
     name: App bundle smoke (ad hoc local build; not a release)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned arm64 uv executable
+        run: |
+          python3 -m venv "$RUNNER_TEMP/packer"
+          echo 'uv==0.9.16 --hash=sha256:ac60c04510e4710370762c8d7f9382f269b881efacc4262e2229ef27df39441c' > "$RUNNER_TEMP/packer.txt"
+          "$RUNNER_TEMP/packer/bin/python" -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/packer.txt"
+          echo "$RUNNER_TEMP/packer/bin" >> "$GITHUB_PATH"
       - name: Documented app build (ad hoc signature via scripts/build-app.sh)
         run: ./scripts/build-app.sh
       - name: Verify bundle; confirm no model artifacts are bundled
@@ -95,3 +105,8 @@ jobs:
           test -z "$(find dist/CoreMLBridge.app -name '*.mlpackage' -print -quit)"
       # Deliberately no artifact upload and no release step: the runner
       # copy is discarded. Publishing any build needs owner authorization.
+      - name: Exercise bundled converter installation in an empty support directory
+        run: |
+          resources="$PWD/dist/CoreMLBridge.app/Contents/Resources"
+          /bin/bash "$resources/install-runtime.sh" "$resources" "$RUNNER_TEMP/Clean Install"
+          codesign --verify --strict dist/CoreMLBridge.app

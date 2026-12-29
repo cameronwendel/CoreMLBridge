@@ -81,7 +81,7 @@ def main():
             check(pattern not in text, f"{name} contains no forbidden pattern {pattern!r}")
 
     ci = texts.get("ci.yml", "")
-    for needle in ["pull_request:", "push:", "macos-15", "./scripts/setup.sh",
+    for needle in ["pull_request:", "push:", "macos-26", "install-runtime.sh", "./scripts/setup.sh",
                    "./scripts/test.sh", "HF_HUB_OFFLINE", "contents: read"]:
         check(needle in ci, f"ci.yml includes {needle!r}")
     check("actions/upload-artifact" not in ci,

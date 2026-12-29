@@ -9,9 +9,16 @@ to validated paths and experimental fallbacks. There is no universal conversion
 or hardware acceleration guarantee yet. See the [roadmap](ROADMAP.md),
 [validation record](VALIDATION.md) and [contributor guide](CONTRIBUTING.md).
 
+## Install a built application
+
+Open CoreMLBridge and choose **Settings → Converter → Install full converter**.
+Review the download prompt. The installer sets up Python and locked dependencies
+without Terminal. [Installation and recovery](docs/INSTALL.md) covers interpreter
+selection, disk space and the limits of an ad hoc build.
+
 ## Build and run
 
-Use an Apple Silicon Mac with macOS 14 or later, Xcode with Swift 5.10 or later, and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root.
+Use an Apple Silicon Mac with macOS 14 or later, Xcode with Swift 5.10 or later, and arm64 [uv](https://docs.astral.sh/uv/) 0.9.16 for the packaged installer. Run these commands from the repository root.
 
 ```sh
 ./scripts/setup.sh
@@ -26,7 +33,7 @@ The build creates an ad hoc signed local application. No App Store account is re
 - **Check the environment** with `./scripts/setup.sh --check`. It does not install packages or download weights.
 - **Develop** with `swift run CoreMLBridge`, or open `Package.swift` in Xcode. Rebuild the app after changing the bundled worker.
 
-The app looks for `.venv/bin/python` and `Models/` in the checkout. After moving the app elsewhere, choose the interpreter and models folder in **Settings**. Outside the checkout the default base directory is `~/Library/Application Support/CoreMLBridge/`. Changing the models folder leaves existing files in place.
+SwiftPM runs use the checkout. Packaged builds use `~/Library/Application Support/CoreMLBridge/` by default. To keep using an existing checkout, select its `.venv/bin/python` and `Models/` folder in **Settings**. Changing the models folder leaves existing files in place.
 
 ## Try an embedding model
 
@@ -48,7 +55,7 @@ CoreMLBridge aims to accept Hugging Face models by inspecting their actual input
 | BERT, DistilBERT, RoBERTa | Embeddings or single-label classification | Encoder weights. Classification also requires a trained sequence classification head with at least two labels. |
 | GPT-2, Llama, Qwen2, Qwen3, dense Granite, Mistral | Greedy text completion | Causal language model head and full causal attention. |
 
-The text families above have direct fixed-length adapters. The full ML Program converter also handles selected Mamba, Jamba and Qwen2-MoE checkpoints. Expert export evaluates all experts and applies the router weights, with limits of eight experts and 32 experts times layers. Larger supported checkpoints can run from source when local resources permit. The full converter can also try other text architectures registered in the installed Transformers version. It selects the corresponding model class, checks the weights and tests a traced forward pass before Core ML export. Additional families are experimental. Models with different input conventions, unsupported operations or incompatible attention masks can still fail. Text conversions require unquantized Transformers safetensors and a fast `tokenizer.json`. It rejects unsupported families, standalone adapters, custom-code checkpoints, GGUF, MLX and quantized weights. A model's family alone does not guarantee a successful export.
+The text families above have direct fixed-length adapters. The full ML Program converter also handles selected Mamba, Jamba, Granite 4 Hybrid and Qwen2-MoE checkpoints. Small expert graphs evaluate all experts and apply router weights. Larger compatible Qwen2-MoE graphs gather only routed weights within a fixed memory budget. [Measured coverage](docs/wave6/DEPLOYMENT.md) describes the limits. Larger supported checkpoints can run from source when local resources permit. The full converter can also try other text architectures registered in the installed Transformers version. It selects the corresponding model class, checks the weights and tests a traced forward pass before Core ML export. Additional families are experimental. Models with different input conventions, unsupported operations or incompatible attention masks can still fail. Text conversions require unquantized Transformers safetensors and a fast `tokenizer.json`. It rejects unsupported families, standalone adapters, custom-code checkpoints, GGUF, MLX and quantized weights. A model's family alone does not guarantee a successful export.
 
 | Export format | Behavior |
 | --- | --- |
@@ -110,7 +117,7 @@ BRIDGE_TEST_SNAPSHOT="/path/to/all-MiniLM-L6-v2/snapshot" ./scripts/test.sh
 BRIDGE_OFFLINE_MODEL="/path/to/a/saved/embedding" ./scripts/test.sh
 ```
 
-The suite runs offline. With PyTorch installed it generates tiny models for nine direct families and three additional ML Program families, compares direct Core ML predictions against PyTorch, and exercises the app from inspection through classification or completion. The ML Program tests require coremltools. The optional MiniLM test checks a real checkpoint, native tokenization, similarity and CPU fallback. Hub requests are mocked.
+The suite runs offline. With PyTorch installed it generates tiny models for nine direct families and four additional ML Program families, compares direct Core ML predictions against PyTorch, and exercises the app from inspection through classification or completion. The ML Program tests require coremltools. The optional MiniLM test checks a real checkpoint, native tokenization, similarity and CPU fallback. Hub requests are mocked.
 
 ## License
 
