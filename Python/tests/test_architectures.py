@@ -11,6 +11,7 @@ import torch
 import coremltools as ct
 from transformers import (MambaConfig, MambaForCausalLM, JambaConfig, JambaForCausalLM,
                           Qwen2MoeConfig, Qwen2MoeForCausalLM)
+from transformers import GraniteMoeHybridConfig, GraniteMoeHybridForCausalLM
 from bridge import architectures
 
 
@@ -18,6 +19,11 @@ def models():
     common = dict(vocab_size=16, hidden_size=8, num_hidden_layers=2,
                   pad_token_id=0, bos_token_id=1, eos_token_id=2, use_cache=False)
     return [
+        (GraniteMoeHybridConfig(**common, intermediate_size=16, shared_intermediate_size=16,
+             num_local_experts=0, num_experts_per_tok=0, num_attention_heads=2, num_key_value_heads=1,
+             layer_types=["mamba", "attention"], mamba_n_heads=2, mamba_d_head=4,
+             mamba_expand=1, mamba_d_state=4, mamba_n_groups=1, mamba_chunk_size=8,
+             position_embedding_type="nope"), GraniteMoeHybridForCausalLM),
         (MambaConfig(**common, state_size=4, conv_kernel=2, expand=1), MambaForCausalLM),
         (JambaConfig(**common, intermediate_size=16, num_attention_heads=2,
                      num_key_value_heads=2, num_experts=2, num_experts_per_tok=1,
@@ -117,13 +123,24 @@ class ArchitectureTests(unittest.TestCase):
                 error = architectures._validate_saved(folder, Path(tmp) / "bad", "generation", 4, lambda _: None)
                 self.assertIn("unavailable", error)
 
+    def test_packed_top_two_matches_source(self):
+        config, cls = next((c, k) for c, k in models() if c.model_type == "qwen2_moe")
+        config.num_experts, config.num_experts_per_tok = 12, 2
+        torch.manual_seed(23)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cls(config).half().eval().save_pretrained(root, safe_serialization=True)
+            self.assertTrue(architectures._packed_experts(config.to_dict(), 4))
+            info = architectures.convert(root, root / "out", "generation", 4, lambda _: None)
+            self.assertIsNone(info["validation_error"])
+
     def test_oversized_experts_run_source_fallback(self):
         from bridge import source, text_source
         from tokenizers import Tokenizer, models as token_models, pre_tokenizers
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "model"
             config, cls = next((c, k) for c, k in models() if c.model_type == "qwen2_moe")
-            config.num_experts = 9
+            config.num_experts = 65
             torch.manual_seed(17)
             model = cls(config).eval()
             model.save_pretrained(folder, safe_serialization=True)

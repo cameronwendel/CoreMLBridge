@@ -22,7 +22,8 @@ if [[ -z "$uv_bin" || ! -x "$uv_bin" ]]; then
     echo "uv is required to build the installable app; set UV_BIN to its executable." >&2
     exit 1
 fi
-if [[ $("$uv_bin" --version) != "uv 0.9.16" ]]; then
+uv_version=$("$uv_bin" --version)
+if [[ "$uv_version" != "uv 0.9.16" && "$uv_version" != "uv 0.9.16 ("*")" ]]; then
     echo "Build requires uv 0.9.16 so the bundled binary and license match." >&2
     exit 1
 fi

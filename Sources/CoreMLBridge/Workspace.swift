@@ -162,7 +162,7 @@ final class Workspace {
         if let newest = models.first { select(.model(newest.id)) }
     }
 
-    var busy: Bool { operation != nil }
+    var busy: Bool { operation != nil || installingRuntime }
     var configured: Bool {
         FileManager.default.isExecutableFile(atPath: python.path)
             && FileManager.default.isReadableFile(atPath: locations.script.path)

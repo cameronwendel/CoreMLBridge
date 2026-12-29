@@ -31,7 +31,23 @@ def handle(request):
     op = request["op"]
     if op == "inspect":
         progress("Reading model details")
-        metadata, _, files = pipeline.inspect(request)
+        try:
+            metadata, _, files = pipeline.inspect(request)
+        except ValueError as error:
+            # Enrich failed local inspections without vetoing supported adapters
+            # or reading extra files from the Hub.
+            if request.get("local") and isinstance(request.get("source"), str):
+                from bridge.ingest import inspect_local
+                try:
+                    audit = inspect_local(request["source"], task=request.get("task", "auto"),
+                                          length=request.get("length", 128))
+                except (OSError, ValueError, TypeError):
+                    raise error from None
+                errors = [item for item in audit["diagnostics"] if item["severity"] == "error"]
+                if errors:
+                    item = next((d for d in errors if d["code"].startswith("unsupported_format")), errors[0])
+                    raise ValueError(f"{error} {item['message']} {item['action']}") from error
+            raise
         return {**metadata, "files": files}
     if op == "convert":
         return pipeline.convert(request, progress)

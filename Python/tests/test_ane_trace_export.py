@@ -11,7 +11,8 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'ane-trace-export.sh'
 
 class TraceExportTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # The suite sets TMPDIR inside the checkout. A positive export needs a non-repository parent.
+        self.temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.repo = self.root / 'repo'

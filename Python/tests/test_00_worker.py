@@ -22,6 +22,13 @@ class IsolatedWorkerTests(unittest.TestCase):
     make_tokenizer = test_pipeline.PipelineTests.make_tokenizer
     worker = test_pipeline.PipelineTests.worker
 
+    def test_local_inspect_reports_unsupported_format(self):
+        (self.snapshot / "model.safetensors").unlink()
+        (self.snapshot / "model.gguf").write_bytes(b"fixture")
+        response = self.worker({**self.request, "op": "inspect"}, 1)
+        self.assertIn("GGUF", response[-1]["error"])
+        self.assertIn("safetensors", response[-1]["error"])
+
     @unittest.skipUnless(
         all(find_spec(dep) for dep in ("torch", "transformers", "safetensors", "tokenizers")),
         "Tiny local BERT requires PyTorch, Transformers, safetensors and tokenizers",

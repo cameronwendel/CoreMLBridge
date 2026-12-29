@@ -5,7 +5,7 @@ mkdir -p .build/tmp .build/clang
 export TMPDIR="$PWD/.build/tmp/" CLANG_MODULE_CACHE_PATH="$PWD/.build/clang"
 export HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 TOKENIZERS_PARALLELISM=false
 export PYTHONPATH="$PWD/Python:$PWD/Python/tests"
-python=.venv/bin/python
+python="${BRIDGE_TEST_RUNTIME:-$PWD}/.venv/bin/python"
 if [[ ! -x "$python" ]]; then echo "Run scripts/setup.sh first." >&2; exit 1; fi
 # Discovering graph tests imports PyTorch. In a sandbox this can prevent
 # the isolated worker's OpenMP runtime opening shared memory. Run that

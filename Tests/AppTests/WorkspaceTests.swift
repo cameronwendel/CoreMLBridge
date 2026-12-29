@@ -11,11 +11,14 @@ final class WorkspaceTests: XCTestCase {
         let suite = "CoreMLBridgeTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         var script = project.appending(path: "Python/worker.py")
-        let python = project.appending(path: ".venv/bin/python")
+        let python = ProcessInfo.processInfo.environment["BRIDGE_TEST_RUNTIME"].map {
+            URL(fileURLWithPath: $0).appending(path: ".venv/bin/python")
+        } ?? project.appending(path: ".venv/bin/python")
         if let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_APP"] {
             let packaged = Locations.resolve(try XCTUnwrap(Bundle(path: path)))
-            XCTAssertEqual(packaged.python.standardizedFileURL, python.standardizedFileURL)
-            XCTAssertEqual(packaged.models.standardizedFileURL.path, project.appending(path: "Models").path)
+            let support = URL.applicationSupportDirectory.appending(path: "CoreMLBridge")
+            XCTAssertEqual(packaged.python.standardizedFileURL, support.appending(path: ".venv/bin/python").standardizedFileURL)
+            XCTAssertEqual(packaged.models.standardizedFileURL.path, support.appending(path: "Models").path)
             XCTAssertTrue(packaged.script.path.hasSuffix(".app/Contents/Resources/Python/worker.py"))
             script = packaged.script
         }
@@ -161,6 +164,37 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testPretrainedHybridAndMoEThroughApp() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_DECODERS"] else {
+            throw XCTSkip("Optional local Granite hybrid and Qwen2-MoE imports required")
+        }
+        let workspace = try makeWorkspace()
+        workspace.setLibrary(URL(fileURLWithPath: path))
+        for family in ["granitemoehybrid", "qwen2_moe"] {
+            let model = try XCTUnwrap(workspace.models.first {
+                $0.details.family == family && $0.validated && $0.status == "full" && $0.hasSource
+            })
+            workspace.select(.model(model.id))
+            workspace.text = "Today is"
+            workspace.tokenLimit = 3
+            var completions: [String] = []
+            for engine in ["coreml", "source"] {
+                workspace.setLock(EngineChoice(engine: engine, policy: .cpuOnly))
+                workspace.predict()
+                await workspace.work?.value
+                let report = try XCTUnwrap(workspace.report, workspace.error ?? "No report")
+                XCTAssertNil(report.fallback)
+                guard case .generation(let text, let count, _) = report.output else {
+                    return XCTFail("Expected greedy decoder output")
+                }
+                XCTAssertGreaterThan(count, 0)
+                completions.append(text)
+            }
+            XCTAssertEqual(completions[0], completions[1], family)
+        }
+    }
+
+    @MainActor
     func testConversionAndInferenceThroughApp() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_FIXTURES"] else {
             throw XCTSkip("Use scripts/test.sh with PyTorch installed to generate test models.")
@@ -174,7 +208,7 @@ final class WorkspaceTests: XCTestCase {
             FileHandle.standardError.write(Data("Testing app import and inference for \(item.family)\n".utf8))
             workspace.useFolder(root.appending(path: item.family))
             workspace.source.length = 8
-            let advanced = ["mamba", "jamba", "qwen2_moe"].contains(item.family)
+            let advanced = ["mamba", "jamba", "qwen2_moe", "granitemoehybrid"].contains(item.family)
             workspace.source.exporter = advanced ? "auto" : "direct"
             workspace.inspect()
             await workspace.work?.value

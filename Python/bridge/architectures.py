@@ -6,11 +6,11 @@ trades compute for a static graph; the bounded expert count avoids runaway work.
 import json
 from pathlib import Path
 
-SUPPORTED_MODELS = ("mamba", "jamba", "qwen2_moe")
+SUPPORTED_MODELS = ("mamba", "jamba", "qwen2_moe", "granitemoehybrid")
 _MAX_EXPERTS = 8
 _MAX_TOTAL_EXPERTS = 32
 _HEADS = {"mamba": "MambaForCausalLM", "jamba": "JambaForCausalLM",
-          "qwen2_moe": "Qwen2MoeForCausalLM"}
+          "qwen2_moe": "Qwen2MoeForCausalLM", "granitemoehybrid": "GraniteMoeHybridForCausalLM"}
 
 
 def validate_config(raw, task, length):
@@ -27,15 +27,75 @@ def validate_config(raw, task, length):
     limit = raw.get("max_position_embeddings", 32768)
     if type(limit) is not int or type(length) is not int or not 2 <= length <= limit:
         raise ValueError("The selected context length exceeds this model's limit.")
-    if family != "mamba":
+    if family == "granitemoehybrid":
+        if raw.get("num_local_experts", 0) != 0 or raw.get("mamba_n_groups", 1) != 1 or length > 256:
+            raise ValueError("Granite hybrid export requires a single state group, no routed experts and at most 256 tokens.")
+    elif family != "mamba":
         experts = raw.get("num_experts", 16 if family == "jamba" else 60)
         layers = raw.get("num_hidden_layers", 32 if family == "jamba" else 24)
-        if (type(experts) is not int or type(layers) is not int or experts < 1 or layers < 1
+        if not _packed_experts(raw, length) and (type(experts) is not int or type(layers) is not int or experts < 1 or layers < 1
                 or experts > _MAX_EXPERTS or experts * layers > _MAX_TOTAL_EXPERTS):
             raise ValueError("Dense expert export exceeds its supported size limit (8 experts per layer, 32 total).")
         window = raw.get("sliding_window")
-        if window is not None and (type(window) is not int or window < length):
+        if raw.get("use_sliding_window", True) and window is not None and (type(window) is not int or window < length):
             raise ValueError("The selected context exceeds the model's attention window.")
+
+
+def _packed_experts(raw, length):
+    """Bound routed weight storage and per-step gathers independently."""
+    if raw.get("model_type") != "qwen2_moe" or raw.get("hidden_act", "silu") != "silu":
+        return False
+    dims = [raw.get(k) for k in ("num_experts", "num_hidden_layers", "hidden_size",
+                                  "moe_intermediate_size", "num_experts_per_tok")]
+    if any(type(n) is not int or n < 1 for n in dims):
+        return False
+    count, layers, width, inner, top = dims
+    return (count > _MAX_EXPERTS or count * layers > _MAX_TOTAL_EXPERTS) and (
+        count <= 64 and top <= min(4, count) and layers <= 32 and
+        3 * count * layers * width * inner <= 1_000_000_000 and
+        3 * length * top * width * inner <= 32_000_000)
+
+
+def _lower_routed(model):
+    """Gather only top-k expert matrices and apply them by batched matmul."""
+    import torch
+
+    class Routed(torch.nn.Module):
+        def __init__(self, block):
+            super().__init__()
+            self.router = block.gate
+            self.shared = block.shared_expert
+            self.shared_gate = block.shared_expert_gate
+            self.k = block.top_k
+            self.normalize = block.norm_topk_prob
+            for name in ("gate_proj", "up_proj", "down_proj"):
+                matrix = torch.stack([getattr(e, name).weight.detach() for e in block.experts])
+                # Only pack as half if every original value is exactly representable.
+                half = matrix.half()
+                self.register_buffer(name, half if torch.equal(half.float(), matrix) else matrix)
+
+        def forward(self, hidden):
+            x = hidden.reshape(-1, hidden.shape[-1])
+            logits = self.router(x)
+            weights, routes = torch.topk(logits.softmax(dim=-1), self.k, dim=-1)
+            if self.normalize:
+                weights = weights / weights.sum(dim=-1, keepdim=True)
+            indices = routes.reshape(-1)
+
+            def project(matrix, values):
+                selected = torch.index_select(matrix, 0, indices).float()
+                return torch.bmm(selected, values.unsqueeze(-1)).squeeze(-1)
+
+            rows = x.unsqueeze(1).expand(-1, self.k, -1).reshape(-1, x.shape[-1])
+            gate = torch.nn.functional.silu(project(self.gate_proj, rows))
+            routed = project(self.down_proj, gate * project(self.up_proj, rows))
+            reduced = (routed.reshape(-1, self.k, x.shape[-1]) * weights.unsqueeze(-1)).sum(dim=1)
+            result = reduced + self.shared_gate(x).sigmoid() * self.shared(x)
+            return result.reshape_as(hidden), logits
+
+    for layer in model.model.layers:
+        if hasattr(layer.mlp, "experts"):
+            layer.mlp = Routed(layer.mlp)
 
 
 def _lower_experts(model):
@@ -68,6 +128,45 @@ def _lower_experts(model):
             block = getattr(layer, name, None)
             if block is not None and hasattr(block, "experts"):
                 setattr(layer, name, DenseExperts(block))
+
+
+def _lower_granite(model, length):
+    """Evaluate the zero-state Mamba2 recurrence as a causal matrix product.
+
+    For output i, input j contributes C_i B_j times exp(sum(A dt) over
+    j+1..i). Future positions must be masked before exp to avoid overflow.
+    Right padding cannot affect any valid prefix. No state crosses calls.
+    """
+    import torch
+
+    class FixedMixer(torch.nn.Module):
+        def __init__(self, mixer):
+            super().__init__()
+            self.mixer = mixer
+            self.register_buffer("causal", torch.ones(length, length).tril())
+
+        def forward(self, hidden_states, **kwargs):
+            m = self.mixer
+            gate, conv, dt = m.in_proj(hidden_states).split(
+                [m.intermediate_size, m.conv_dim, m.num_heads], dim=-1)
+            mixed = m.act(m.conv1d(conv.transpose(1, 2))[:, :, :length].transpose(1, 2))
+            x, b, c = mixed.split([m.intermediate_size, m.ssm_state_size, m.ssm_state_size], dim=-1)
+            x = x.reshape(1, length, m.num_heads, m.head_dim).transpose(1, 2)
+            dt = torch.nn.functional.softplus(dt + m.dt_bias)
+            dt = dt.clamp(min=m.time_step_limit[0], max=m.time_step_limit[1])
+            prefix = self.causal @ (-m.A_log.exp() * dt)
+            prefix = prefix.transpose(1, 2)
+            diff = prefix.unsqueeze(-1) - prefix.unsqueeze(-2)
+            decay = (diff.clamp(max=0)).exp() * self.causal
+            coupling = (c @ b.transpose(1, 2)).unsqueeze(1)
+            y = (decay * coupling) @ (x * dt.transpose(1, 2).unsqueeze(-1))
+            y = y + x * m.D.reshape(1, -1, 1, 1)
+            y = y.transpose(1, 2).reshape(1, length, m.intermediate_size)
+            return m.out_proj(m.norm(y, gate))
+
+    for layer in model.model.layers:
+        if layer.mamba is not None:
+            layer.mamba = FixedMixer(layer.mamba)
 
 
 def _trace(snapshot: Path, task, length, progress):
@@ -111,7 +210,11 @@ def _trace(snapshot: Path, task, length, progress):
             expected = model(input_ids=example_ids[:, :n], attention_mask=mask[:, :n],
                              use_cache=False, return_dict=True).logits[:, -1]
             examples.append((example_ids, mask, expected))
-        if raw["model_type"] != "mamba":
+        if raw["model_type"] == "granitemoehybrid":
+            _lower_granite(model, length)
+        elif _packed_experts(raw, length):
+            _lower_routed(model)
+        elif raw["model_type"] != "mamba":
             _lower_experts(model)
         wrapper = NextToken(model).eval()
         progress(f"Tracing a {length}-token decoder and checking source scores")
@@ -136,8 +239,10 @@ def _validate_saved(snapshot, package, task, length, progress):
         source = text_source.load(snapshot, task)
         saved = ct.models.MLModel(str(package), compute_units=ct.ComputeUnit.CPU_ONLY)
         vocab = source.config.vocab_size
-        for n in sorted({1, min(3, length), length}):
-            ids = (np.arange(length, dtype=np.int32).reshape(1, length) + n) % vocab
+        for n, offset in [(n, n) for n in sorted({1, min(3, length), length})] + [(length - 1, 0)]:
+            ids = (np.arange(length, dtype=np.int32).reshape(1, length) + offset) % vocab
+            if not offset:
+                ids[0, -1] = getattr(source.config, "pad_token_id", None) or 0
             mask = np.zeros((1, length), dtype=np.int32)
             mask[:, :n] = 1
             with torch.no_grad():
@@ -154,7 +259,10 @@ def _validate_saved(snapshot, package, task, length, progress):
     return None
 
 
-def convert(snapshot, dest, task, length, progress, precision="float16"):
+def convert(snapshot, dest, task, length, progress, precision=None):
+    if precision is None:
+        family = json.loads((snapshot / "config.json").read_text())["model_type"]
+        precision = "float32" if family in ("granitemoehybrid", "qwen2_moe") else "float16"
     import coremltools as ct
     import numpy as np
     traced, eos = _trace(snapshot, task, length, progress)
@@ -167,7 +275,7 @@ def convert(snapshot, dest, task, length, progress, precision="float16"):
                        outputs=[ct.TensorType(name="logits", dtype=np.float32)], skip_model_load=True)
     dest.mkdir(parents=True, exist_ok=True)
     model.save(str(dest / "Model.mlpackage"))
-    validation_error = _validate_saved(snapshot, dest / "Model.mlpackage", task, length, progress)
+    del model
     graph = None
     try:
         import torch
@@ -176,5 +284,9 @@ def convert(snapshot, dest, task, length, progress, precision="float16"):
         graph = graph_from_torchscript(traced, (ids, torch.ones_like(ids)))
     except Exception:
         pass
-    return {"graph": graph, "labels": [], "eos_token_ids": eos,
+    del traced
+    import gc
+    gc.collect()
+    validation_error = _validate_saved(snapshot, dest / "Model.mlpackage", task, length, progress)
+    return {"graph": graph, "precision": precision, "labels": [], "eos_token_ids": eos,
             "validation_error": validation_error}

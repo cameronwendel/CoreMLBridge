@@ -156,7 +156,7 @@ def inspect(request):
     except ValueError as exc:
         # These are exporter limitations, not proof the trusted local source cannot run.
         limitations = ("full causal attention", "unsupported rotary position scaling",
-                       "attention window", "nonstandard attention scaling",
+                       "Granite hybrid export requires", "attention window", "nonstandard attention scaling",
                        "Dense expert export exceeds its supported size limit")
         if task != "generation" or not any(reason in str(exc) for reason in limitations):
             raise

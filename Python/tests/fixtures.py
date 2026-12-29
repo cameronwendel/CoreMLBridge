@@ -14,10 +14,10 @@ from test_encoders import _tiny_classifier
 
 def generate(root):
     cases = []
-    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral", "mamba", "jamba", "qwen2_moe"):
+    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral", "mamba", "jamba", "qwen2_moe", "granitemoehybrid"):
         snapshot = root / family
         classifier = family in ("bert", "distilbert", "roberta")
-        factory = _tiny if family in ("mamba", "jamba", "qwen2_moe") else (
+        factory = _tiny if family in ("mamba", "jamba", "qwen2_moe", "granitemoehybrid") else (
             _tiny_classifier if classifier else _tiny_decoder)
         model = factory(family, snapshot)
         tok = Tokenizer(models.WordLevel({f"word{i}": i for i in range(model.config.vocab_size)}))

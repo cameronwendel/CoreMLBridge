@@ -65,7 +65,7 @@ def _effective_auto_precision(task, family):
     (D-NR1): for BERT/RoBERTa, FP32-auto followed by an FP32 retry are the
     same effective plan (identical cps1 identity once resolved)."""
     if task == "generation":
-        return "float16"
+        return "float32" if family in ("granitemoehybrid", "qwen2_moe") else "float16"
     return "float32" if family in ("bert", "roberta") else "float16"
 
 
@@ -239,6 +239,11 @@ def convert(request, progress):
                 validation_error = (state["last_info"] or {}).get("validation_error")
                 if validation_error is not None:
                     raise ValueError(validation_error)
+                if (metadata["family"] in architectures.SUPPORTED_MODELS
+                        and "validation_error" in (state["last_info"] or {})):
+                    # This adapter already compared the saved package to the unmodified
+                    # checkpoint, including the masked probe. Avoid reloading and tracing it.
+                    return True, "Saved package scores and greedy tokens matched source at multiple prefix lengths on CPU."
                 return validate_text(snapshot, output, metadata, progress)
             except ValueError as exc:
                 if state["first_validation_error"] is None:
@@ -361,6 +366,10 @@ def _build_variants(snapshot, output, manifest, progress):
         except Exception as exc:
             shutil.rmtree(target, ignore_errors=True)
             progress(f"KV cache unavailable ({type(exc).__name__}). Keeping full-context decoding.")
+    if (manifest["format"] == "mlprogram" and family == "qwen2_moe"
+            and (manifest.get("weightBytes") or 0) > 1_000_000_000):
+        progress("Keeping the validated sparse decoder. A second layout would duplicate over 1 GB of weights.")
+        return
     if manifest["format"] == "mlprogram":
         target = output / "Layout.mlpackage"
         try:
