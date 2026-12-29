@@ -85,6 +85,27 @@ class ArchitectureTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "custom code"):
                 source.inspect(request)
 
+    def test_oversized_experts_run_source_fallback(self):
+        from bridge import source, text_source
+        from tokenizers import Tokenizer, models as token_models, pre_tokenizers
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "model"
+            config, cls = next((c, k) for c, k in models() if c.model_type == "qwen2_moe")
+            config.num_experts = 9
+            torch.manual_seed(17)
+            model = cls(config).eval()
+            model.save_pretrained(folder, safe_serialization=True)
+            tok = Tokenizer(token_models.WordLevel({f"word{i}": i for i in range(config.vocab_size)}))
+            tok.pre_tokenizer = pre_tokenizers.Whitespace()
+            tok.save(str(folder / "tokenizer.json"))
+            metadata, _, _ = source.inspect({"source": str(folder), "local": True, "length": 4})
+            self.assertEqual(metadata["format"], "source-only")
+            result = text_source.infer(folder, "generation", "word1 word4", 1, 4)
+            with torch.no_grad():
+                token = model(torch.tensor([[1, 4]]), use_cache=False).logits[0, -1].argmax().item()
+            self.assertEqual(result["text"], tok.decode([token], skip_special_tokens=True))
+            self.assertEqual(result["outputTokens"], 1)
+
     def test_dense_expert_limit_is_explicit(self):
         with self.assertRaisesRegex(ValueError, "Dense expert export exceeds"):
             architectures.validate_config({"model_type": "jamba", "num_experts": 16,
