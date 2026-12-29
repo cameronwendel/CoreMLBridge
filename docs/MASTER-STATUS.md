@@ -147,11 +147,11 @@ purchases, Developer ID / notarization spend, official releases.
 
 ## Open decisions and verification
 
-- Four public checkpoints were approved for one bounded local run.
-  Additional downloads need a separate decision.
+- The initial four-checkpoint run was extended with DistilGPT2 and Mamba-130M.
+  See [the follow-up results](wave6/DEPLOYMENT.md).
 - Physical ANE verification needs a fresh recording with a clean CPU control.
-- Direct exporter graph capture, executable optimized lowering and stateful
-  Core ML decoder packages remain open. Cache parity diagnostics are opt-in.
+- Direct exporter graph capture remains open. Selected ML Programs now support
+  executable projection rewrites. Selected decoders support explicit KV tensors.
 - Decide on new loader dependencies and ONNX installation separately.
 - Actions are pinned. Hosted CI and clean-machine distribution still need
   independent verification before release.

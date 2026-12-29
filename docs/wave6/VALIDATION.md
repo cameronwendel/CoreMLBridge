@@ -1,5 +1,7 @@
 # Local integration results, December 29, 2026
 
+See [follow-up deployment checks](DEPLOYMENT.md) for additional families, explicit caches and projection rewrites.
+
 The app imported and ran the nine generated text families through the registry.
 A separate test forced a direct export failure. The conversion record preserved
 the failed attempt and published a working source alternative. The app then
@@ -56,7 +58,7 @@ done
   Direct native formats lack a TorchScript trace. A captured graph describes
   the traced input shapes. Rewrites are candidates until lowered and tested.
 - Cache parity checks for causal decoding and Whisper are opt-in source
-  diagnostics. Stateful Core ML execution remains open.
+  diagnostics. Native MLState execution remains open.
 - Worker cancellation covers the direct child. A descendant can survive.
   After child exit the reader bounds draining to 0.5 seconds. A very large
   unread reply may be lost. There is no general persistent reply deadline.

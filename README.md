@@ -48,7 +48,7 @@ CoreMLBridge aims to accept Hugging Face models by inspecting their actual input
 | BERT, DistilBERT, RoBERTa | Embeddings or single-label classification | Encoder weights. Classification also requires a trained sequence classification head with at least two labels. |
 | GPT-2, Llama, Qwen2, Qwen3, dense Granite, Mistral | Greedy text completion | Causal language model head and full causal attention. |
 
-The text families above have direct fixed-length adapters. The full converter can also try other text architectures registered in the installed Transformers version. It selects the corresponding model class, checks the weights and tests a traced forward pass before Core ML export. Additional families are experimental. Models with different input conventions, unsupported operations or incompatible attention masks can still fail. Text conversions require unquantized Transformers safetensors and a fast `tokenizer.json`. It rejects unsupported families, standalone adapters, custom-code checkpoints, GGUF, MLX and quantized weights. A model's family alone does not guarantee a successful export.
+The text families above have direct fixed-length adapters. The full ML Program converter also handles selected Mamba, Jamba and Qwen2-MoE checkpoints. Expert export evaluates all experts and applies the router weights, with limits of eight experts and 32 experts times layers. Larger supported checkpoints can run from source when local resources permit. The full converter can also try other text architectures registered in the installed Transformers version. It selects the corresponding model class, checks the weights and tests a traced forward pass before Core ML export. Additional families are experimental. Models with different input conventions, unsupported operations or incompatible attention masks can still fail. Text conversions require unquantized Transformers safetensors and a fast `tokenizer.json`. It rejects unsupported families, standalone adapters, custom-code checkpoints, GGUF, MLX and quantized weights. A model's family alone does not guarantee a successful export.
 
 | Export format | Behavior |
 | --- | --- |
@@ -76,7 +76,8 @@ Each new import uses a separate directory. Keep `bridge.json`, any packages, the
 
 - Inputs are right-padded Int32 arrays named `input_ids` and `attention_mask` with shape `[1, context]`. The app offers contexts from 8 to 512 tokens, subject to the model's position limit. Long inputs trigger an error.
 - Embeddings use masked mean pooling and L2 normalization. Check the source model's pooling recipe before comparing vectors. A Sentence Transformers pipeline may include additional layers or normalization.
-- Classification applies softmax to logits. Text completion performs a full context pass per generated token, stopping at an end token, the requested token count or the context boundary. Prompts are plain text. Chat templates, sampling and KV caching are outside this version.
+- Classification applies softmax to logits. Greedy completion stops at an end token, the requested token count or the context boundary. Prompts are plain text. Chat templates and sampling remain unsupported.
+- New imports can build and compare an explicit KV cache for GPT-2, Llama, Mistral, Qwen2 and Whisper, plus alternate projection layouts on compatible ML Programs. Keep the original for comparison and fallback. See [validated variants and limits](docs/wave6/DEPLOYMENT.md).
 - Standard uncased BERT and simple whitespace WordLevel tokenization can run in Swift. Other encode and decode calls have a 30-second deadline. Other tokenizers use the saved tokenizer through Python. The direct Core ML path uses Swift for forward passes.
 
 ### Choosing an engine
@@ -109,7 +110,7 @@ BRIDGE_TEST_SNAPSHOT="/path/to/all-MiniLM-L6-v2/snapshot" ./scripts/test.sh
 BRIDGE_OFFLINE_MODEL="/path/to/a/saved/embedding" ./scripts/test.sh
 ```
 
-The suite runs offline. With PyTorch installed it generates tiny models for all nine direct families, compares direct Core ML predictions against PyTorch, and exercises the app from inspection through classification or completion. The ML Program tests require coremltools. The optional MiniLM test checks a real checkpoint, native tokenization, similarity and CPU fallback. Hub requests are mocked.
+The suite runs offline. With PyTorch installed it generates tiny models for nine direct families and three additional ML Program families, compares direct Core ML predictions against PyTorch, and exercises the app from inspection through classification or completion. The ML Program tests require coremltools. The optional MiniLM test checks a real checkpoint, native tokenization, similarity and CPU fallback. Hub requests are mocked.
 
 ## License
 

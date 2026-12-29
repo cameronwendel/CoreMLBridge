@@ -57,7 +57,7 @@ Hermes curates. A limitation is removed only with reproduced evidence.
   on the default table. Across 20 additional tables the median reduction
   was 39%. The 50% target remains open. See [performance](PERFORMANCE.md).
 - **ANE transforms.** The captured TorchScript permutation scanner and
-  FP32/FP16 tensor equivalence tests cover selected rewrites. Lowering,
-  physical attribution and end-to-end benefit still need evidence. A
+  FP32/FP16 tensor equivalence tests cover selected rewrites. The [projection rewrite](wave6/DEPLOYMENT.md) runs on selected ML Programs.
+  Physical attribution and broad performance gains remain unverified. A
   contaminated CPU trace invalidates hardware attribution of the earlier
   batch-16 ViT difference.
