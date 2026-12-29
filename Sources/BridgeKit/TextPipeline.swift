@@ -99,7 +99,7 @@ public actor TextPipeline {
                     progress: @escaping ProgressUpdate = { _ in }) async throws -> RunReport {
         try Task.checkCancellation()
         let details = model.details
-        guard engine == "coreml" || engine == "source" else {
+        guard engine == "coreml" || engine == "source" || model.extraEngines.contains(engine) else {
             throw BridgeError("Unknown inference engine: \(engine).")
         }
         if engine == "source" || model.status == "hybrid" || ![.generation, .classification, .embedding].contains(details.task) {
@@ -148,6 +148,7 @@ public actor TextPipeline {
             if let string = native.words?.decode(ids) { return string }
             return try await worker.decode(ids, model: model)
         }
+        let package = try model.package(for: engine)
         let prompt = try await encode(text)
         var elapsed = 0.0, plan = "", count = 0, active = policy
         var fallback: String?
@@ -159,14 +160,14 @@ public actor TextPipeline {
             let output = details.task == .embedding ? "embedding" : "logits"
             let result: Prediction
             do {
-                result = try await self.engine.predict(package: model.package, inputIDs: input,
+                result = try await self.engine.predict(package: package, inputIDs: input,
                                                   attentionMask: mask, output: output, policy: active)
             } catch let error as ComputeFailure where allowFallback && active.permitsCPURetry {
                 try Task.checkCancellation()
                 await progress("Core ML couldn’t run that configuration. Trying CPU only.")
                 fallback = "Used CPU only. \(error.localizedDescription)"
                 active = .cpuOnly
-                result = try await self.engine.predict(package: model.package, inputIDs: input,
+                result = try await self.engine.predict(package: package, inputIDs: input,
                                                   attentionMask: mask, output: output, policy: active)
             }
             elapsed += result.elapsedMilliseconds
@@ -198,9 +199,45 @@ public actor TextPipeline {
             var generated: [Int32] = []
             var completion = ""
             var reason = steps == limit ? "Token limit" : "Context full"
+            var decoder: InferenceEngine.Decoder?
+            if engine == "coreml-kv" { _ = try details.padded(prompt) }
+
+            func cachedPrediction() async throws -> Prediction {
+                if let decoder, let token = generated.last { return try await decoder.append(token) }
+                let fresh = try await self.engine.beginGeneration(package: package, policy: active, context: details.length)
+                let prefix = prompt + generated
+                guard let last = prefix.last else { throw BridgeError("An initial token is required.") }
+                for id in prefix.dropLast() {
+                    let result = try await fresh.append(id)
+                    elapsed += result.elapsedMilliseconds
+                    count += 1
+                }
+                decoder = fresh
+                return try await fresh.append(last)
+            }
             for step in 1...steps {
                 await progress("Generating token \(step) of \(steps)")
-                let scores = try await predict(prompt + generated)
+                let scores: [Float]
+                if engine == "coreml-kv" {
+                    let prediction: Prediction
+                    do {
+                        prediction = try await cachedPrediction()
+                    } catch let error as ComputeFailure where allowFallback && active.permitsCPURetry {
+                        try Task.checkCancellation()
+                        // Reconstruct state from the exact prefix, without re-emitting it.
+                        decoder = nil
+                        active = .cpuOnly
+                        fallback = "Rebuilt the KV cache on CPU. " + error.localizedDescription
+                        await progress("Rebuilding the KV cache on CPU")
+                        prediction = try await cachedPrediction()
+                    }
+                    scores = prediction.values
+                    plan = prediction.plan
+                    count += 1
+                    elapsed += prediction.elapsedMilliseconds
+                } else {
+                    scores = try await predict(prompt + generated)
+                }
                 guard scores.count == details.vocabSize,
                       let index = scores.indices.max(by: { scores[$0] < scores[$1] }) else {
                     throw BridgeError("Decoder output does not match its vocabulary.")

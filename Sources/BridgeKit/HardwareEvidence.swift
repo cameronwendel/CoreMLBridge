@@ -15,7 +15,7 @@ public struct HardwareEvidence: Codable, Sendable {
 
     init(engine: String, policy: ComputePolicy, plan: String) {
         schemaVersion = "0.1"
-        component = engine == "source" ? "source" : "coreml"
+        component = engine
         self.policy = policy
         if engine == "source" {
             level = .unverified

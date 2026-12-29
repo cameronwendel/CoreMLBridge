@@ -473,22 +473,29 @@ final class Workspace {
             let start = ProcessInfo.processInfo.systemUptime
             let eligible = self.currentBenchmark?.results.contains { $0.choice == choice && $0.qualified } == true
             do {
+                var attemptModel = model
                 let result: RunReport
-                do {
-                    result = try await self.pipeline.run(model: model, text: self.text, comparison: self.comparison,
-                        limit: self.tokenLimit, policy: choice.policy, worker: self.worker, media: self.media,
-                        engine: choice.engine, allowFallback: self.automatic,
-                        onText: { [weak self] value in await self?.display(value, start: start) }, progress: progress)
-                } catch {
-                    try Task.checkCancellation()
-                    guard self.automatic, self.partialText.isEmpty, choice.engine == "coreml",
-                          let original = self.selectedModel, original.hasSource else { throw error }
-                    self.record("Core ML failed. Retrying with local PyTorch. " + error.localizedDescription)
-                    self.observe(choice, context: context, start: start, count: 0, success: false, eligible: false)
-                    choice = EngineChoice(engine: "source", policy: .cpuOnly)
-                    result = try await self.pipeline.run(model: original, text: self.text, comparison: self.comparison,
-                        limit: self.tokenLimit, policy: .cpuOnly, worker: self.worker, media: self.media,
-                        engine: "source", allowFallback: false, progress: progress)
+                while true {
+                    do {
+                        result = try await self.pipeline.run(model: attemptModel, text: self.text, comparison: self.comparison,
+                            limit: self.tokenLimit, policy: choice.policy, worker: self.worker, media: self.media,
+                            engine: choice.engine, allowFallback: self.automatic,
+                            onText: { [weak self] value in await self?.display(value, start: start) }, progress: progress)
+                        break
+                    } catch {
+                        try Task.checkCancellation()
+                        guard self.automatic, self.partialText.isEmpty, choice.engine != "source" else { throw error }
+                        let next: EngineChoice
+                        if choice.engine != "coreml" && model.validated {
+                            next = EngineChoice(engine: "coreml", policy: .cpuOnly)
+                        } else if let original = self.selectedModel, original.hasSource {
+                            attemptModel = original
+                            next = EngineChoice(engine: "source", policy: .cpuOnly)
+                        } else { throw error }
+                        self.record("\(choice.title) failed. Retrying with \(next.title). " + error.localizedDescription)
+                        self.observe(choice, context: context, start: start, count: 0, success: false, eligible: false)
+                        choice = next
+                    }
                 }
                 try Task.checkCancellation()
                 self.report = result

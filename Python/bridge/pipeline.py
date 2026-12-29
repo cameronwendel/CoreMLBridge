@@ -11,7 +11,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from . import bert_native, decoder_native, decoders, encoders, modalities
+from . import architectures, bert_native, decoder_native, decoders, encoders, modalities
 from .convert import (StrategyRegistry, StrategySpec, assert_publishable,
                       plan_candidates, published_status_fields, run_with_retries)
 from .graph import dumps_graph
@@ -84,6 +84,12 @@ def _accepts_precision(fn):
         param.kind == _inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
+def _adapter(family, task):
+    if task != "generation":
+        return encoders
+    return architectures if family in architectures.SUPPORTED_MODELS else decoders
+
+
 def _bound_text_registry(*, snapshot, output, task, length, progress, family, state):
     """Bind StrategyRegistry callables to the existing live adapters.
 
@@ -95,7 +101,7 @@ def _bound_text_registry(*, snapshot, output, task, length, progress, family, st
     normalized from the actual TorchScript module passed to Core ML.
     """
     registry = StrategyRegistry()
-    mlprogram = decoders if task == "generation" else encoders
+    mlprogram = _adapter(family, task)
     native = decoder_native if task == "generation" else bert_native
     native_id = "decoder-direct" if task == "generation" else "bert-direct"
     effective = _effective_auto_precision(task, family)
@@ -163,11 +169,11 @@ def _write_conversion_record(output, *, plan, result, attempts, failures, fallba
     """Additive sidecar; bridge.json schema 1/2 shape is unchanged."""
     record = {
         "planSignature": plan.signature() if plan is not None else None,
-        "strategyId": result.strategy_id,
+        "strategyId": result.strategy_id if result else "source-fallback",
         "precision": plan.precision if plan is not None else None,
         "attempts": attempts,
-        "outcome": result.outcome,
-        "validationStatus": result.validation_status,
+        "outcome": result.outcome if result else "source-only",
+        "validationStatus": result.validation_status if result else "not-validated",
         "failures": [failure.to_dict() for failure in failures],
         "fallback": fallback,
         "manifestStatus": manifest_status,
@@ -230,6 +236,9 @@ def convert(request, progress):
 
         def validate(req):
             try:
+                validation_error = (state["last_info"] or {}).get("validation_error")
+                if validation_error is not None:
+                    raise ValueError(validation_error)
                 return validate_text(snapshot, output, metadata, progress)
             except ValueError as exc:
                 if state["first_validation_error"] is None:
@@ -247,6 +256,13 @@ def convert(request, progress):
             failures.extend(phased.failures)
             return phased, plans_seen[phased.strategy_id]
 
+        if metadata["format"] == "source-only":
+            reason = ValueError("This checkpoint exceeds the supported Core ML export limits.")
+            _write_conversion_record(output, plan=None, result=None, attempts=[], failures=[],
+                                     fallback={"kind": "source", "status": "alternative", "ref": "source",
+                                               "diagnostic": str(reason)},
+                                     manifest_status="alternative", graph_fingerprint=None)
+            return text_fallback(snapshot, output, dest, metadata, files, reason, progress)
         if primary_direct:
             result, plan = run_phase([native_id])
         else:
@@ -309,6 +325,8 @@ def convert(request, progress):
         # package must be explicit "blocked" (visible, non-runnable) instead.
         manifest["status"] = fields["status"]
         assert_publishable(manifest)
+        if fields["validated"] and request.get("buildVariants") is True:
+            _build_variants(snapshot, output, manifest, progress)
         _write_conversion_record(
             output, plan=plan, result=result, attempts=attempts, failures=failures,
             fallback=None, manifest_status=result.manifest_status,
@@ -318,6 +336,48 @@ def convert(request, progress):
         progress("Saving the package, tokenizer and model details")
         output.rename(dest)
     return {"path": str(dest)}
+
+
+def _build_variants(snapshot, output, manifest, progress):
+    """Publish only separately saved and source-checked alternatives."""
+    task = manifest["task"]
+    family = manifest["family"]
+    length = manifest["length"]
+    variants = {}
+    if task == "generation" and family in ("gpt2", "llama", "mistral", "qwen2"):
+        target = output / "StatefulDecoder.mlpackage"
+        try:
+            from .stateful_decoder import convert as export_cache, ParityError
+            details = None
+            try:
+                details = export_cache(snapshot, target, length, progress)
+            except ParityError:
+                progress("FP16 cache failed validation. Checking FP32 with the same reference.")
+            if details is None:
+                details = export_cache(snapshot, target, length, progress, precision="float32")
+            if (target / "Manifest.json").is_file():
+                manifest["stateful_decoder"] = details["stateful_decoder"]
+                variants["coreml-kv"] = target.name
+        except Exception as exc:
+            shutil.rmtree(target, ignore_errors=True)
+            progress(f"KV cache unavailable ({type(exc).__name__}). Keeping full-context decoding.")
+    if manifest["format"] == "mlprogram":
+        target = output / "Layout.mlpackage"
+        try:
+            from .ane_lowering import export_text_candidate
+            traced, _ = _adapter(family, task)._trace(snapshot, task, length, progress)
+            info = export_text_candidate(traced, snapshot, target, manifest, progress)
+            if info and (target / "Manifest.json").is_file():
+                manifest["layout"] = info
+                variants["coreml-layout"] = target.name
+            else:
+                shutil.rmtree(target, ignore_errors=True)
+                progress("No layout rewrite passed validation. Keeping the original package.")
+        except Exception as exc:
+            shutil.rmtree(target, ignore_errors=True)
+            progress(f"Layout optimization unavailable ({type(exc).__name__}). Keeping the original package.")
+    if variants:
+        manifest["validatedVariants"] = variants
 
 
 def convert_modality(request, metadata, source, files, progress):
@@ -350,10 +410,11 @@ def convert_modality(request, metadata, source, files, progress):
         audio_spec = None
         if not clip and has_source and metadata["task"] in ("imageClassification", "audioClassification"):
             try:
+                options = {"ane_candidate": True} if request.get("buildVariants") is True else {}
                 if metadata["task"] == "imageClassification":
-                    labels = modalities.convert_image(source_dir, output, progress)
+                    labels = modalities.convert_image(source_dir, output, progress, **options)
                 else:
-                    labels, audio_spec = modalities.convert_audio(source_dir, output, progress)
+                    labels, audio_spec = modalities.convert_audio(source_dir, output, progress, **options)
                 status, diagnostic, components, validated = "full", "Validated against source on a synthetic input using CPU.", ["Model.mlpackage"], True
             except Exception as exc:
                 shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
@@ -361,7 +422,8 @@ def convert_modality(request, metadata, source, files, progress):
         elif has_source and metadata["task"] == "speechRecognition" and metadata["family"] == "whisper":
             from .whisper_bridge import prepare
             try:
-                metadata["whisper"] = prepare(source_dir, output, metadata["length"], progress)
+                options = {"enable_cache": True} if request.get("buildVariants") is True else {}
+                metadata["whisper"] = prepare(source_dir, output, metadata["length"], progress, **options)
                 status, components, validated = "full", ["Model.mlpackage", "Decoder.mlpackage"], True
                 diagnostic = "Greedy English only. Six decoder prefixes checked on synthetic audio. Transcript accuracy unverified."
             except Exception as exc:
@@ -377,6 +439,20 @@ def convert_modality(request, metadata, source, files, progress):
         manifest = dict(metadata, schema=2, labels=labels, eosIDs=[], status=status,
                         diagnostic=diagnostic[:1000], components=components,
                         validated=validated, hasSource=has_source)
+        cache = output / "DecoderCache.mlpackage"
+        if (validated and metadata["task"] == "speechRecognition"
+                and metadata.get("whisper", {}).get("cache", {}).get("package") == cache.name
+                and (cache / "Manifest.json").is_file()):
+            manifest["validatedVariants"] = {"coreml-kv": cache.name}
+        else:
+            shutil.rmtree(cache, ignore_errors=True)
+        layout = output / "Model.ane.mlpackage"
+        if (validated and metadata["task"] in ("imageClassification", "audioClassification")
+                and (layout / "Manifest.json").is_file()):
+            layout.rename(output / "Layout.mlpackage")
+            manifest["validatedVariants"] = {"coreml-layout": "Layout.mlpackage"}
+        else:
+            shutil.rmtree(layout, ignore_errors=True)
         if audio_spec is not None:
             manifest["audioInput"] = audio_spec
         (output / "bridge.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -390,7 +466,7 @@ def validate_text(snapshot, output, metadata, progress):
         import torch
         import numpy as np
         import coremltools as ct
-        adapter = decoders if metadata["task"] == "generation" else encoders
+        adapter = _adapter(metadata["family"], metadata["task"])
         progress("Checking the saved text package against source")
         traced, _ = adapter._trace(snapshot, metadata["task"], metadata["length"], progress)
         model = ct.models.MLModel(str(output / "Model.mlpackage"), compute_units=ct.ComputeUnit.CPU_ONLY)

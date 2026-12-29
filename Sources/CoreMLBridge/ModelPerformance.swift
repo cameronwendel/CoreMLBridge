@@ -15,7 +15,14 @@ extension PerformanceGoal {
 }
 
 extension EngineChoice {
-    var title: String { engine == "source" ? "PyTorch · CPU" : "Core ML · " + policy.title }
+    var title: String {
+        switch engine {
+        case "source": return "PyTorch · CPU"
+        case "coreml-kv": return "Core ML KV cache · " + policy.title
+        case "coreml-layout": return "Core ML optimized layout · " + policy.title
+        default: return "Core ML · " + policy.title
+        }
+    }
 }
 
 extension BenchmarkResult {
@@ -29,7 +36,8 @@ extension LocalModel {
         let fm = FileManager.default
         var parts = [folder.path, details.repository, details.revision, details.task.rawValue,
                      details.format, String(details.length)]
-        for file in ["bridge.json","tokenizer.json"] + components + ["source"] {
+        let optionalPackages = extraEngines.compactMap { try? package(for: $0).lastPathComponent }
+        for file in ["bridge.json","tokenizer.json"] + components + optionalPackages + ["source"] {
             let base = folder.appendingPathComponent(file)
             let paths = (try? fm.subpathsOfDirectory(atPath: base.path))?.sorted() ?? [""]
             for path in paths {

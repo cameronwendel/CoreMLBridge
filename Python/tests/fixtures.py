@@ -7,16 +7,19 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
+from test_architectures import _tiny
 from test_decoders import _tiny_decoder
 from test_encoders import _tiny_classifier
 
 
 def generate(root):
     cases = []
-    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral"):
+    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral", "mamba", "jamba", "qwen2_moe"):
         snapshot = root / family
         classifier = family in ("bert", "distilbert", "roberta")
-        model = (_tiny_classifier if classifier else _tiny_decoder)(family, snapshot)
+        factory = _tiny if family in ("mamba", "jamba", "qwen2_moe") else (
+            _tiny_classifier if classifier else _tiny_decoder)
+        model = factory(family, snapshot)
         tok = Tokenizer(models.WordLevel({f"word{i}": i for i in range(model.config.vocab_size)}))
         tok.pre_tokenizer = pre_tokenizers.Whitespace()
         tok.save(str(snapshot / "tokenizer.json"))
@@ -32,7 +35,8 @@ def generate(root):
                 completion = []
                 for _ in range(4):
                     token = model(ids).logits[0, -1].argmax().item()
-                    if token in model.generation_config.eos_token_id:
+                    eos = model.generation_config.eos_token_id
+                    if token in (eos if isinstance(eos, list) else [eos]):
                         break
                     completion.append(token)
                     ids = torch.cat((ids, torch.tensor([[token]])), dim=1)

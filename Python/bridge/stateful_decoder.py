@@ -9,6 +9,10 @@ import shutil
 from pathlib import Path
 
 
+class ParityError(ValueError):
+    """A saved cache package disagreed with the reference decoder."""
+
+
 def _wrapper(model, length):
     import torch
     from torch import nn
@@ -180,7 +184,7 @@ def convert(snapshot: Path, dest: Path, length: int, progress, precision="float1
                 if (not np.isfinite(actual).all() or not np.isfinite(state).all()
                         or not np.allclose(actual, expected, atol=0.02, rtol=0.02)
                         or int(np.argmax(actual)) != int(np.argmax(expected))):
-                    raise ValueError(f"Stateful Core ML decoder failed parity at position {pos}.")
+                    raise ParityError(f"Stateful Core ML decoder failed parity at position {pos}.")
         # Feed predictions back as inputs to check an actual greedy rollout.
         state = np.zeros(cache_shape, dtype=np.float32)
         sequence = [1 % config.vocab_size]
@@ -193,10 +197,10 @@ def convert(snapshot: Path, dest: Path, length: int, progress, precision="float1
             if (not np.isfinite(actual).all() or not np.isfinite(state).all()
                     or not np.allclose(actual, expected, atol=0.02, rtol=0.02)
                     or int(np.argmax(actual)) != int(np.argmax(expected))):
-                raise ValueError(f"Stateful Core ML greedy rollout failed parity at position {pos}.")
+                raise ParityError(f"Stateful Core ML greedy rollout failed parity at position {pos}.")
             sequence.append(int(np.argmax(expected)))
         return {"stateful_decoder": {"package": dest.name, "context_length": length,
-                "mode": "explicit", "input_names": ["input_ids", "position", "cache"], "output_name": "logits", "cache_output_name": "cache_out", "cache_shape": list(cache_shape), "cache_dtype": "float32"}}
+                "mode": "explicit", "precision": precision, "input_names": ["input_ids", "position", "cache"], "output_name": "logits", "cache_output_name": "cache_out", "cache_shape": list(cache_shape), "cache_dtype": "float32"}}
     except Exception:
         shutil.rmtree(dest, ignore_errors=True)
         raise

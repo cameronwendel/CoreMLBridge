@@ -105,6 +105,84 @@ public actor InferenceEngine {
         )
     }
 
+    /// A compiled model may be shared. Mutable K/V tensors belong to one
+    /// generation and are discarded on completion, failure or cancellation.
+    func beginGeneration(package: URL, policy: ComputePolicy, context: Int) async throws -> Decoder {
+        let session = try await load(package, policy: policy)
+        let description = session.model.modelDescription
+        guard let cache = description.inputDescriptionsByName["cache"]?.multiArrayConstraint,
+              cache.dataType == .float32, cache.shape.count == 4, cache.shape[2].intValue == context,
+              cache.shape.allSatisfy({ (1...131072).contains($0.intValue) }),
+              cache.shape.reduce(1.0, { $0 * $1.doubleValue }) <= 134217728,
+              description.outputDescriptionsByName["cache_out"]?.multiArrayConstraint?.dataType == .float32,
+              description.inputDescriptionsByName["input_ids"]?.multiArrayConstraint?.shape == [1, 1],
+              description.inputDescriptionsByName["position"]?.multiArrayConstraint?.shape == [1] else {
+            throw BridgeError("The selected decoder has an incompatible cache interface.")
+        }
+        let empty = try MLMultiArray(shape: cache.shape, dataType: .float32)
+        _ = empty.withUnsafeMutableBytes { bytes, _ in
+            bytes.initializeMemory(as: UInt8.self, repeating: 0)
+        }
+        return Decoder(session: session, context: context, cache: empty)
+    }
+
+    actor Decoder {
+        private let session: Session
+        private var cache: MLMultiArray
+        private let context: Int
+        private var nextPosition = 0
+        private var ready = true
+
+        fileprivate init(session: Session, context: Int, cache: MLMultiArray) {
+            self.session = session
+            self.cache = cache
+            self.context = context
+        }
+
+        func append(_ token: Int32) async throws -> Prediction {
+            try Task.checkCancellation()
+            guard ready, token >= 0, nextPosition < context else {
+                throw BridgeError("Reset the decoder before starting another generation.")
+            }
+            ready = false
+            let input = try MLDictionaryFeatureProvider(dictionary: [
+                "input_ids": MLMultiArray(MLShapedArray(scalars: [token], shape: [1, 1])),
+                "cache": cache,
+                "position": MLMultiArray(MLShapedArray(scalars: [Int32(nextPosition)], shape: [1]))
+            ])
+            let start = ContinuousClock.now
+            let response: MLFeatureProvider
+            do {
+                response = try await session.model.prediction(from: input)
+            } catch {
+                try Task.checkCancellation()
+                throw ComputeFailure(error.localizedDescription)
+            }
+            let elapsed = start.duration(to: .now).components
+            try Task.checkCancellation()
+            guard let array = response.featureValue(for: "logits")?.multiArrayValue,
+                  array.shape.count == 2, array.shape[0] == 1, array.count > 0,
+                  [.float16, .float32].contains(array.dataType) else {
+                throw BridgeError("Invalid stateful decoder logits.")
+            }
+            let values = MLShapedArray<Float>(converting: array).scalars
+            guard values.allSatisfy(\.isFinite) else { throw ComputeFailure("Non-finite decoder logits.") }
+            guard let updated = response.featureValue(for: "cache_out")?.multiArrayValue,
+                  updated.shape == cache.shape, updated.dataType == .float32 else {
+                throw BridgeError("Invalid cache returned by the decoder.")
+            }
+            // Validate logical values, excluding padding in a strided buffer.
+            guard MLShapedArray<Float>(converting: updated).scalars.allSatisfy(\.isFinite) else {
+                throw ComputeFailure("Non-finite decoder cache.")
+            }
+            cache = updated
+            nextPosition += 1
+            ready = true
+            return Prediction(values: values, elapsedMilliseconds: Double(elapsed.seconds) * 1000 +
+                              Double(elapsed.attoseconds) / 1e15, plan: session.plan)
+        }
+    }
+
     private func load(_ package: URL, policy: ComputePolicy) async throws -> Session {
         guard package.isFileURL, package.pathExtension.lowercased() == "mlpackage" else {
             throw BridgeError("Choose a local .mlpackage directory.")
@@ -149,7 +227,7 @@ public actor InferenceEngine {
         return session
     }
 
-    private struct Session {
+    fileprivate struct Session {
         let policy: ComputePolicy
         let compiled: CompiledPackage
         let model: MLModel
@@ -157,7 +235,7 @@ public actor InferenceEngine {
     }
 
     /// Keep the temporary compiled directory alive for any in-flight predictions.
-    private final class CompiledPackage {
+    fileprivate final class CompiledPackage {
         let url: URL
         let stamp: PackageStamp
         init(_ url: URL, stamp: PackageStamp) {
@@ -169,7 +247,7 @@ public actor InferenceEngine {
 
     /// A package can change in place without changing the top-level directory's timestamp.
     /// Compare metadata for all members, including nested weights, without reading large files.
-    private struct PackageStamp: Equatable {
+    fileprivate struct PackageStamp: Equatable {
         struct Member: Equatable {
             let modified: Date?
             let attributesChanged: Date?

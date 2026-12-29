@@ -12,6 +12,23 @@ from bridge import stateful_decoder
 
 
 class StatefulDecoderTests(unittest.TestCase):
+    def test_cache_precision_retry_requires_a_validated_package(self):
+        from bridge.pipeline import _build_variants
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = dict(task="generation", family="gpt2", length=16, format="decoder-direct")
+            def build(snapshot, target, length, progress, precision="float16"):
+                if precision == "float16":
+                    raise stateful_decoder.ParityError("failed reference comparison")
+                target.mkdir()
+                (target / "Manifest.json").write_text("{}")
+                return {"stateful_decoder": {"precision": precision}}
+            with patch.object(stateful_decoder, "convert", side_effect=build) as convert:
+                _build_variants(root, root, manifest, lambda _: None)
+            self.assertEqual(convert.call_count, 2)
+            self.assertEqual(manifest["stateful_decoder"]["precision"], "float32")
+            self.assertEqual(manifest["validatedVariants"], {"coreml-kv": "StatefulDecoder.mlpackage"})
+
     def test_wrapper_reuses_cache_and_resets(self):
         torch.manual_seed(31)
         model = GPT2LMHeadModel(GPT2Config(vocab_size=32, n_positions=12,

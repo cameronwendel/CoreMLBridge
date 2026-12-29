@@ -70,6 +70,9 @@ struct ConversionView: View {
             }
             .fixedSize()
             .help("Automatic uses ML Program when the full converter is installed. Smaller models can also use the lightweight exporter.")
+            Toggle("Build and test compatible KV cache and optimized layout packages",
+                   isOn: $workspace.source.buildVariants)
+                .help("Uses additional conversion time and disk space. The original remains available for comparison.")
             Text("Remote inspection contacts Hugging Face and may fetch configuration and shard index files. Review the required model files before conversion.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

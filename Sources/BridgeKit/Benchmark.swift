@@ -63,6 +63,11 @@ public actor BenchmarkRunner {
                     progress: @escaping ProgressUpdate = { _ in }) async throws -> BenchmarkReport {
         let policies: [ComputePolicy] = [.cpuOnly, .cpuAndGPU, .cpuAndNeuralEngine, .all]
         var candidates = model.components.isEmpty ? [] : policies.map { ("coreml", $0) }
+        // Keep the validated baseline first. Compare optional packages as
+        // distinct engines so a timing never leaks into the original policy.
+        for engine in model.extraEngines {
+            candidates.append(contentsOf: policies.map { (engine, $0) })
+        }
         if model.hasSource { candidates.append(("source", .cpuOnly)) }
         var quickPolicy: ComputePolicy?
         if !background, model.validated, !model.components.isEmpty, let challenger = initialChallenger,

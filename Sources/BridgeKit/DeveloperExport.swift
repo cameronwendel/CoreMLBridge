@@ -8,7 +8,8 @@ public enum DeveloperExport {
         }
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw BridgeError("Choose a new export folder.") }
-        let componentNames = model.components.isEmpty ? ["Model.mlpackage"] : model.components
+        let variants = try model.extraEngines.map { try model.package(for: $0).lastPathComponent }
+        let componentNames = (model.components.isEmpty ? ["Model.mlpackage"] : model.components) + variants
         guard !componentNames.isEmpty else { throw BridgeError("No Core ML components are available.") }
         let parent = destination.deletingLastPathComponent()
         let staging = parent.appendingPathComponent(".bridge-export-\(UUID().uuidString)")
@@ -78,6 +79,13 @@ public enum DeveloperExport {
             info = ["Model.mlpackage": "input_ids, attention_mask → " + (details.task == .embedding ? "embedding" : "logits")]
             instructions = "Use right-padded Int32 inputs with batch size 1. Mark real tokens with 1. For generation, append the highest-scoring token and repeat until EOS or the context limit."
         }
+        if variants.contains("DecoderCache.mlpackage") {
+            info["DecoderCache.mlpackage"] = "input_ids, position, memory, cache → logits, cache_out. Use the encoder memory and pass one token per step starting at position zero with a fresh zero cache. See whisper.cache."
+        }
+        if variants.contains("Layout.mlpackage") { info["Layout.mlpackage"] = info["Model.mlpackage"] }
+        if variants.contains("StatefulDecoder.mlpackage") {
+            info["StatefulDecoder.mlpackage"] = "input_ids [1,1], position [1], cache → logits, cache_out. Start with an empty Float32 cache of zeros. Feed one token per step from position zero. Replace cache with cache_out after each step. Reset between prompts."
+        }
         var manifest: [String: Any] = ["schema": 1, "repository": details.repository.hasPrefix("/") ? details.displayName : details.repository,
             "revision": details.revision, "task": details.task.rawValue, "family": details.family,
             "format": details.format, "contextLength": details.length, "paddingID": details.padID,
@@ -87,6 +95,8 @@ public enum DeveloperExport {
             "missingComponents": info.keys.filter { !copied.contains($0) }.sorted(),
             "taskInstructions": instructions, "license": "Consult the original model license before redistribution."]
         for key in ["audioInput", "whisper", "precision"] { manifest[key] = raw?[key] }
+        if variants.contains("StatefulDecoder.mlpackage") { manifest["stateful_decoder"] = raw?["stateful_decoder"] }
+        if !variants.isEmpty { manifest["optionalVariants"] = variants }
         let json = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
         try json.write(to: staging.appendingPathComponent("export.json"), options: .atomic)
         let verifier = #"""

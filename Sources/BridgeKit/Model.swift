@@ -91,7 +91,23 @@ public struct LocalModel: Identifiable, Sendable {
     public let validated: Bool
     public let hasSource: Bool
     public let components: [String]
+    public let extraEngines: [String]
     public var id: URL { folder }
+    public func package(for engine: String) throws -> URL {
+        if engine == "coreml" { return package }
+        guard extraEngines.contains(engine), let name = Self.extraPackages(for: details.task)[engine] else {
+            throw BridgeError("This model has no validated package for the selected configuration.")
+        }
+        return folder.appendingPathComponent(name)
+    }
+    private static func extraPackages(for task: ModelTask) -> [String: String] {
+        switch task {
+        case .generation: return ["coreml-kv": "StatefulDecoder.mlpackage", "coreml-layout": "Layout.mlpackage"]
+        case .speechRecognition: return ["coreml-kv": "DecoderCache.mlpackage"]
+        case .imageText: return [:]
+        default: return ["coreml-layout": "Layout.mlpackage"]
+        }
+    }
     public var package: URL { folder.appendingPathComponent("Model.mlpackage") }
     public var tokenizer: URL { folder.appendingPathComponent("tokenizer.json") }
 
@@ -104,6 +120,7 @@ public struct LocalModel: Identifiable, Sendable {
         let validated: Bool?
         let hasSource: Bool?
         let components: [String]?
+        let validatedVariants: [String: String]?
     }
 
     public init(folder: URL) throws {
@@ -126,6 +143,17 @@ public struct LocalModel: Identifiable, Sendable {
         validated = manifest.validated ?? false
         hasSource = manifest.hasSource ?? false
         components = manifest.components ?? (["alternative", "blocked"].contains(state) ? [] : ["Model.mlpackage"])
+        var extras: [String] = []
+        if validated, state == "full" {
+            for (engine, name) in Self.extraPackages(for: details.task) {
+                guard manifest.validatedVariants?[engine] == name else { continue }
+                let path = folder.appendingPathComponent(name).resolvingSymlinksInPath()
+                guard path.path.hasPrefix(folder.resolvingSymlinksInPath().path + "/"),
+                      fm.isReadableFile(atPath: path.appendingPathComponent("Manifest.json").path) else { continue }
+                extras.append(engine)
+            }
+        }
+        extraEngines = extras.sorted()
         guard state != "blocked" else { return }
         if !details.task.requiresMedia {
             guard (2...512).contains(details.length), (2...Int(Int32.max)).contains(details.vocabSize),

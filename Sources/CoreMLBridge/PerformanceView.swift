@@ -61,6 +61,12 @@ struct PerformanceView: View {
                                     Button("Core ML · \(policy.title)") { workspace.setLock(EngineChoice(engine: "coreml", policy: policy)) }
                                 }
                             }
+                            ForEach(workspace.activeModel?.extraEngines ?? [], id: \.self) { engine in
+                                ForEach(ComputePolicy.allCases, id: \.self) { policy in
+                                    let choice = EngineChoice(engine: engine, policy: policy)
+                                    Button(choice.title) { workspace.setLock(choice) }
+                                }
+                            }
                             if model.hasSource {
                                 Button("PyTorch · CPU") { workspace.setLock(EngineChoice(engine: "source", policy: .cpuOnly)) }
                             }

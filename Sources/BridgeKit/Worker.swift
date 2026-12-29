@@ -22,6 +22,7 @@ public struct ModelSource: Encodable, Equatable, Sendable {
     public var authenticated: Bool
     public var task: String
     public var exporter = "auto"
+    public var buildVariants = true
     public var approvedFiles: [String]? = nil
     public var length: Int
 

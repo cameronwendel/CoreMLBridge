@@ -27,7 +27,7 @@ def load(folder, task, *, processor_only=False):
     return processor, model.float().eval()
 
 
-def convert_image(folder, output, progress):
+def convert_image(folder, output, progress, *, ane_candidate=False):
     import numpy as np
     import torch
     from PIL import Image
@@ -46,7 +46,7 @@ def convert_image(folder, output, progress):
     samples = [{"pixel_values": inputs.numpy()},
                {"pixel_values": torch.linspace(-0.1, 0.8, inputs.numel()).reshape(inputs.shape).numpy()}]
     export(wrapper, samples, output / "Model.mlpackage", "logits",
-           lambda actual, target: np.argmax(actual) == np.argmax(target))
+           lambda actual, target: np.argmax(actual) == np.argmax(target), ane_candidate=ane_candidate)
     return [str(model.config.id2label.get(i, i)) for i in range(model.config.num_labels)]
 
 
@@ -57,6 +57,13 @@ def run(request):
     folder = Path(request["folder"]).resolve(strict=True)
     manifest = json.loads((folder / "bridge.json").read_text())
     task = manifest["task"]
+    package = "Model.mlpackage"
+    if request.get("engine") == "coreml-layout":
+        if (task not in ("imageClassification", "audioClassification")
+                or manifest.get("validatedVariants", {}).get("coreml-layout") != "Layout.mlpackage"):
+            raise ValueError("No validated layout candidate.")
+        package = "Layout.mlpackage"
+        request = dict(request, engine="coreml")
     if task == "speechRecognition" and "whisper" in manifest:
         from .whisper_bridge import run as transcribe
         return transcribe(request, manifest)
@@ -105,7 +112,7 @@ def run(request):
                  "cpuAndNeuralEngine": ct.ComputeUnit.CPU_AND_NE}
         if policy not in units:
             raise ValueError("Unknown compute policy.")
-        mlmodel = ct.models.MLModel(str(folder / "Model.mlpackage"), compute_units=units[policy])
+        mlmodel = ct.models.MLModel(str(folder / package), compute_units=units[policy])
         input_key = "pixel_values" if task == "imageClassification" else manifest["audioInput"]["input"]
         scores = mlmodel.predict({input_key: inputs[input_key].numpy()})["logits"]
         index = int(np.argmax(scores[0]))
@@ -128,7 +135,7 @@ def run(request):
             "logits": scores[0].tolist() if task in ("audioClassification", "imageClassification") else None}
 
 
-def convert_audio(folder, output, progress):
+def convert_audio(folder, output, progress, *, ane_candidate=False):
     import numpy as np
     import torch
     processor, model = load(folder, "audioClassification")
@@ -155,6 +162,6 @@ def convert_audio(folder, output, progress):
     samples = [{key: values.numpy()},
                {key: torch.linspace(-0.1, 0.8, values.numel()).reshape(values.shape).numpy()}]
     export(wrapper, samples, output / "Model.mlpackage", "logits",
-           lambda actual, target: np.argmax(actual) == np.argmax(target))
+           lambda actual, target: np.argmax(actual) == np.argmax(target), ane_candidate=ane_candidate)
     labels = [str(model.config.id2label.get(i, i)) for i in range(model.config.num_labels)]
     return labels, {"input": key, "sampleRate": rate, "samples": sample_count}

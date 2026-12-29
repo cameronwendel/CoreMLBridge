@@ -157,6 +157,8 @@ def optimize(request, progress):
                 raise ValueError("Candidate changed a top retrieval result on the held-out text checks.")
             task_check = "8 text cases: all top retrieval results matched source"
         shutil.copyfile(folder / "tokenizer.json", output / "tokenizer.json")
+        for field in ("validatedVariants", "layout", "stateful_decoder"):
+            manifest.pop(field, None)
         manifest.update(schema=2, format=precision, status="full", components=["Model.mlpackage"],
                         validated=True, hasSource=False,
                         diagnostic=f"Limited source comparison passed: {task_check}; broader quality is unverified.")

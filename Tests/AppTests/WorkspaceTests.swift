@@ -122,6 +122,45 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testLayoutCandidateThroughApp() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_FIXTURES"] else {
+            throw XCTSkip("Generated classifier required")
+        }
+        let workspace = try makeWorkspace()
+        workspace.useFolder(URL(fileURLWithPath: path).appending(path: "bert"))
+        workspace.source.exporter = "mlprogram"
+        workspace.source.length = 8
+        workspace.inspect()
+        await workspace.work?.value
+        workspace.convert()
+        await workspace.work?.value
+        XCTAssertNil(workspace.error, workspace.error ?? "")
+        let model = try XCTUnwrap(workspace.selectedModel)
+        XCTAssertTrue(model.extraEngines.contains("coreml-layout"), workspace.messages.joined(separator: " "))
+        let rows = try XCTUnwrap(workspace.performance.benchmark).results
+        XCTAssertTrue(rows.contains { $0.engine == "coreml-layout" && $0.qualified })
+        workspace.text = "word11 word13 word12"
+        var labels: [String] = []
+        for engine in ["coreml", "coreml-layout"] {
+            workspace.setLock(EngineChoice(engine: engine, policy: .cpuOnly))
+            workspace.predict()
+            await workspace.work?.value
+            let report = try XCTUnwrap(workspace.report, workspace.error ?? "")
+            XCTAssertNil(report.fallback)
+            guard case .classification(let results) = report.output else { return XCTFail("Expected scores") }
+            labels.append(try XCTUnwrap(results.first).label)
+        }
+        XCTAssertEqual(labels.first, labels.last)
+        let exported = model.folder.appending(path: "DeveloperCopy")
+        try DeveloperExport.export(model: model, to: exported)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exported.appending(path: "Layout.mlpackage/Manifest.json").path))
+        try FileManager.default.removeItem(at: model.package(for: "coreml-layout"))
+        let reopened = try LocalModel(folder: model.folder)
+        XCTAssertTrue(reopened.extraEngines.isEmpty)
+        XCTAssertTrue(reopened.isRunnable)
+    }
+
+    @MainActor
     func testConversionAndInferenceThroughApp() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_FIXTURES"] else {
             throw XCTSkip("Use scripts/test.sh with PyTorch installed to generate test models.")
@@ -135,7 +174,8 @@ final class WorkspaceTests: XCTestCase {
             FileHandle.standardError.write(Data("Testing app import and inference for \(item.family)\n".utf8))
             workspace.useFolder(root.appending(path: item.family))
             workspace.source.length = 8
-            workspace.source.exporter = "direct"
+            let advanced = ["mamba", "jamba", "qwen2_moe"].contains(item.family)
+            workspace.source.exporter = advanced ? "auto" : "direct"
             workspace.inspect()
             await workspace.work?.value
             XCTAssertNil(workspace.error, workspace.error ?? "")
@@ -197,6 +237,27 @@ final class WorkspaceTests: XCTestCase {
                 XCTAssertEqual(text, item.completion)
             default:
                 XCTFail("Unexpected task for \(item.family)")
+            }
+            if ["gpt2", "llama", "mistral", "qwen2"].contains(item.family) {
+                XCTAssertTrue(model.extraEngines.contains("coreml-kv"), workspace.messages.joined(separator: " "))
+                XCTAssertTrue(benchmark.results.contains { $0.engine == "coreml-kv" && $0.qualified },
+                              "Cache must pass a measured comparison before recommendation")
+                workspace.setLock(EngineChoice(engine: "coreml-kv", policy: .cpuOnly))
+                for _ in 0..<2 {
+                    workspace.predict()
+                    await workspace.work?.value
+                    XCTAssertNil(workspace.error, workspace.error ?? "")
+                    let cached = try XCTUnwrap(workspace.report)
+                    XCTAssertEqual(cached.output.text, item.completion)
+                    if case .generation(_, let tokens, let stop) = cached.output {
+                        XCTAssertEqual(cached.predictions, cached.inputTokens + tokens - (stop == "End token" ? 0 : 1))
+                    } else { XCTFail("Expected cached generation") }
+                    XCTAssertNil(cached.fallback)
+                }
+                let exported = root.appending(path: "export-\(UUID())")
+                defer { try? FileManager.default.removeItem(at: exported) }
+                try DeveloperExport.export(model: model, to: exported)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: exported.appending(path: "StatefulDecoder.mlpackage/Manifest.json").path))
             }
             workspace.text = "changed"
             XCTAssertNil(workspace.report)

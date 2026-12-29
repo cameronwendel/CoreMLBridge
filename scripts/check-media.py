@@ -24,14 +24,14 @@ def call(worker, **request):
     return events[-1]["result"]
 
 
-def compare(worker, snapshot, root):
+def compare(worker, snapshot, root, required=None):
     task = call(worker, op="inspect", source=str(snapshot), local=True, task="auto", length=32)["task"]
     if task not in ("imageText", "speechRecognition", "imageClassification", "audioClassification"):
         raise ValueError("Expected an image, audio, speech or image-text checkpoint")
     folder = Path(call(worker, op="convert", local=True, source=str(snapshot), library=str(root),
-                       length=32, task=task)["path"])
+                       length=32, task=task, buildVariants=True)["path"])
     manifest = json.loads((folder / "bridge.json").read_text())
-    print(json.dumps({k: manifest.get(k) for k in ("family", "status", "validated", "components", "diagnostic")}),
+    print(json.dumps({k: manifest.get(k) for k in ("family", "status", "validated", "components", "validatedVariants", "diagnostic")}),
           flush=True)
     if task in ("speechRecognition", "audioClassification"):
         media = root / "silence.wav"
@@ -49,14 +49,20 @@ def compare(worker, snapshot, root):
     print("Source", source["text"][:100], flush=True)
     if not manifest.get("validated") or not manifest.get("components"):
         raise RuntimeError("No validated component available for comparison")
-    candidate = call(worker, engine="coreml", **request)
-    print("Candidate", candidate["text"][:100], candidate["plan"], flush=True)
-    if task == "imageText":
-        same = math.isclose(float(candidate["text"].split()[-1]), float(source["text"].split()[-1]), abs_tol=0.01)
-    else:
-        same = candidate["text"] == source["text"] and candidate["outputTokens"] == source["outputTokens"]
-    if not same:
-        raise RuntimeError("Prediction disagrees with the source")
+    variants = manifest.get("validatedVariants", {})
+    if required and required not in variants:
+        raise RuntimeError(f"Requested variant {required} was not published")
+    for engine in ["coreml", *variants]:
+        candidate = call(worker, engine=engine, **request)
+        print(engine, candidate["text"][:100], candidate["plan"], flush=True)
+        if task == "imageText":
+            same = math.isclose(float(candidate["text"].split()[-1]), float(source["text"].split()[-1]), abs_tol=0.01)
+        else:
+            same = candidate["text"] == source["text"] and candidate["outputTokens"] == source["outputTokens"]
+        if not same:
+            raise RuntimeError(f"{engine} prediction disagrees with the source")
+        if engine == "coreml-kv" and candidate.get("cacheExecution") != "used":
+            raise RuntimeError("The decoder did not use its cache")
     print("PASS", task, "graphs", sorted(f.name for f in folder.glob("*.graph.json")))
 
 
@@ -64,6 +70,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--worker", type=Path, default=WORKER)
+    parser.add_argument("--require", choices=["coreml-layout", "coreml-kv"])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        compare(args.worker.resolve(), args.snapshot.resolve(strict=True), Path(temp))
+        compare(args.worker.resolve(), args.snapshot.resolve(strict=True), Path(temp), args.require)
