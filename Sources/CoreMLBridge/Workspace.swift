@@ -50,7 +50,12 @@ final class Workspace {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let pipeline = TextPipeline()
     private(set) var models: [LocalModel] = []
+    /// Undecodable `bridge.json` folders in the library, listed with the
+    /// schema constraint each one violates (R4). Never selectable/runnable.
+    private(set) var libraryDiagnostics: [LibraryDiagnostic] = []
     private(set) var selection: Selection = .convert
+    private(set) var browsingSelection: Selection?
+    private(set) var manualSelectionPending = false
     private(set) var preview: ModelDetails?
     private(set) var report: RunReport?
     private(set) var operation: Operation?
@@ -133,12 +138,18 @@ final class Workspace {
     private var worker: Worker { Worker(interpreter: python, script: locations.script) }
 
     func select(_ item: Selection) {
-        guard !busy, item != selection else { return }
+        if busy {
+            browsingSelection = item == selection ? nil : item
+            return
+        }
+        guard item != selection else { return }
         activate(item)
     }
 
     private func activate(_ item: Selection) {
         stopBackground()
+        browsingSelection = nil
+        manualSelectionPending = false
         selection = item
         media = nil
         lastTiming = nil
@@ -154,11 +165,14 @@ final class Workspace {
         guard !busy else { return }
         clearStatus()
         do {
-            models = try LocalModel.library(in: library)
+            let scan = try LocalModel.scanLibrary(in: library)
+            models = scan.models
+            libraryDiagnostics = scan.diagnostics
             if selectedModel == nil { select(.convert) }
             else { stopBackground(); loadProfile() }
         } catch {
             models = []
+            libraryDiagnostics = []
             select(.convert)
             self.error = error.localizedDescription
         }
@@ -209,8 +223,13 @@ final class Workspace {
         perform(.convert) { progress in
             let model = try await self.worker.convert(request, library: self.library, progress: progress)
             self.models.insert(model, at: 0)
+            let browsed = self.browsingSelection
             self.activate(.model(model.id))
-            if !model.components.isEmpty {
+            self.browsingSelection = browsed
+            if model.isBlocked {
+                self.record(model.diagnostic.map { "Blocked record saved. \($0)" }
+                    ?? "Blocked record saved without a runnable conversion.")
+            } else if !model.components.isEmpty {
                 try await self.measureInitial(model, progress: progress)
             } else if model.hasSource {
                 self.record("Local source available. Repeated comparisons will run during idle time.")
@@ -246,12 +265,14 @@ final class Workspace {
     }
 
     var automatic: Bool {
-        get { performance.profile.manualLock == nil }
+        get { performance.profile.manualLock == nil && !manualSelectionPending }
         set {
+            guard !busy else { return }
             if newValue {
+                manualSelectionPending = false
                 performance.profile.manualLock = nil
-                performance.selectedPrecision = nil
-            } else { setLock(recommendation ?? defaultChoice) }
+                if performance.precisionPinned != true { performance.selectedPrecision = nil }
+            } else { manualSelectionPending = performance.profile.manualLock == nil }
         }
     }
 
@@ -262,16 +283,30 @@ final class Workspace {
 
     func setLock(_ choice: EngineChoice) {
         guard !busy else { return }
-        if choice.engine == "source" { performance.selectedPrecision = nil }
+        manualSelectionPending = false
+        if choice.engine == "source" {
+            performance.selectedPrecision = nil
+            performance.precisionPinned = nil
+        }
         performance.profile.manualLock = choice
+        report = nil
+    }
+
+    func useAutomaticPrecision() {
+        guard !busy else { return }
+        performance.precisionPinned = nil
+        performance.selectedPrecision = nil
+        performance.selectPrecision()
         report = nil
     }
 
     func setPrecision(_ name: String?) {
         guard !busy, name == nil || performance.variants[name!] != nil else { return }
+        performance.precisionPinned = true
         performance.selectedPrecision = name
-        if automatic || performance.profile.manualLock?.engine == "source" {
-            setLock(EngineChoice(engine: "coreml", policy: .all))
+        if name != nil && performance.profile.manualLock?.engine == "source" {
+            performance.profile.manualLock = nil
+            manualSelectionPending = true
         }
         report = nil
     }
@@ -279,7 +314,8 @@ final class Workspace {
     private func fingerprint(_ model: LocalModel) -> WorkloadFingerprint {
         WorkloadFingerprint(model: model, textBytes: text.utf8.count + comparison.utf8.count,
             paired: !comparison.isEmpty, tokenLimit: model.details.task.generates ? tokenLimit : 1,
-            media: media, precision: performance.selectedPrecision ?? "original")
+            media: media, precision: performance.selectedPrecision ?? "original",
+            batchSize: WorkloadFingerprint.requestBatch(for: model.details.task))
     }
 
     var currentBenchmark: BenchmarkReport? {
@@ -287,7 +323,7 @@ final class Workspace {
         return performance.benchmark
     }
 
-    private func decision(_ context: WorkloadFingerprint) -> (choice: EngineChoice?, reason: String) {
+    private func decision(_ context: WorkloadFingerprint) -> (choice: EngineChoice?, reason: String, basis: RoutingBasis) {
         memory.route(state: performance, report: currentBenchmark, key: context.key,
                      features: context.features, generation: selectedModel?.details.task.generates == true)
     }
@@ -295,6 +331,24 @@ final class Workspace {
     var recommendation: EngineChoice? {
         guard let model = activeModel else { return performance.profile.manualLock }
         return decision(fingerprint(model)).choice
+    }
+
+    /// Whether `recommendation` rests on a measurement or a prediction, so
+    /// the UI labels them distinctly. A manual lock stays authoritative
+    /// here exactly as in `RoutingMemory.route`.
+    var recommendationBasis: RoutingBasis {
+        guard let model = activeModel else {
+            return performance.profile.manualLock == nil ? .unavailable : .manualLock
+        }
+        return decision(fingerprint(model)).basis
+    }
+
+    /// Canonical refusal for blocked records, enforced at every Workspace
+    /// execution entry point (predict, benchmark, export) in addition to
+    /// the disabled controls in the views.
+    private func refusalMessage(for model: LocalModel) -> String {
+        "Blocked model cannot run, be benchmarked, or be exported. "
+            + (model.diagnostic ?? "See the model diagnostic in the library.")
     }
 
     var routingReason: String {
@@ -332,6 +386,7 @@ final class Workspace {
 
     func export(to url: URL) {
         guard let model = activeModel else { return }
+        guard model.isRunnable else { error = refusalMessage(for: model); return }
         perform(.export) { _ in
             try await Task.detached(priority: .userInitiated) { try DeveloperExport.export(model: model, to: url) }.value
             self.record("Exported to " + url.path)
@@ -339,6 +394,7 @@ final class Workspace {
     }
 
     private func benchmark(_ model: LocalModel, full: Bool, progress: @escaping ProgressUpdate) async throws -> BenchmarkReport {
+        guard model.isRunnable else { throw BridgeError(refusalMessage(for: model)) }
         let fixture = try BenchmarkInput.media(for: model)
         defer { if let fixture { try? FileManager.default.removeItem(at: fixture) } }
         let prompt = BenchmarkInput.text(for: model)
@@ -346,7 +402,8 @@ final class Workspace {
         let original = model.folder == selectedModel?.folder
         let features = WorkloadFingerprint(model: model, textBytes: prompt.utf8.count, paired: false,
             tokenLimit: model.details.task.generates ? limit : 1, media: fixture,
-            precision: original ? "original" : model.details.format).features
+            precision: original ? "original" : model.details.format,
+            batchSize: WorkloadFingerprint.requestBatch(for: model.details.task)).features
         let rotation = performance.rotation ?? 0
         var shortlist: [EngineChoice]?
         if full, original, !runningNow, automatic, rotation % 5 != 0,
@@ -381,6 +438,7 @@ final class Workspace {
 
     func quickBenchmark() {
         guard let model = activeModel else { return }
+        guard model.isRunnable else { error = refusalMessage(for: model); return }
         perform(.benchmark) { progress in try await self.measureInitial(model, progress: progress) }
     }
 
@@ -391,7 +449,9 @@ final class Workspace {
     }
 
     func predict() {
+        guard !manualSelectionPending else { error = "Choose a manual engine configuration before running."; return }
         guard let model = activeModel else { error = "Selected copy unavailable. Choose the original model."; return }
+        guard model.isRunnable else { error = refusalMessage(for: model); return }
         perform(.predict) { [self] progress in
             self.report = nil
             self.lastTiming = nil
@@ -493,7 +553,7 @@ final class Workspace {
             backgroundStatus = reason
             return
         }
-        guard !busy, background == nil, let model = selectedModel, model.status != "blocked" else { return }
+        guard !busy, background == nil, let model = selectedModel, model.isRunnable else { return }
         if !runningNow, let date = performance.lastFull, Date().timeIntervalSince(date) < 86_400 { return }
         background = Task(priority: .utility) { [weak self] in
             guard let self else { return }
@@ -577,8 +637,11 @@ final class Workspace {
         error = nil
     }
 
-    private func record(_ message: String) {
+    func record(_ message: String) {
+        // Keep recent status bounded even when a worker reports every token.
+        if messages.last == message { return }
         messages.append(message)
+        if messages.count > 100 { messages.removeFirst(messages.count - 100) }
     }
 
     private func perform(_ action: Operation, body: @escaping (@escaping ProgressUpdate) async throws -> Void) {
@@ -590,6 +653,7 @@ final class Workspace {
         work = Task { [self] in
             defer {
                 operation = nil
+                browsingSelection = nil
                 cancelling = false
                 work = nil
                 partialText = ""

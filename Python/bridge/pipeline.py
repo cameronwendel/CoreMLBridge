@@ -1,5 +1,6 @@
 """One conversion transaction, and offline tokenizer operations."""
 
+import inspect as _inspect
 import json
 import hashlib
 import platform
@@ -11,6 +12,9 @@ import uuid
 from pathlib import Path
 
 from . import bert_native, decoder_native, decoders, encoders, modalities
+from .convert import (StrategyRegistry, StrategySpec, assert_publishable,
+                      plan_candidates, published_status_fields, run_with_retries)
+from .graph import dumps_graph
 from .source import inspect
 
 
@@ -53,6 +57,127 @@ def register(metadata, folder, files):
     metadata["tools"] = tools
 
 
+def _effective_auto_precision(task, family):
+    """Precision the adapters resolve ``auto`` to with no explicit argument:
+    encoders maps BERT/RoBERTa to float32 (else float16) and decoders
+    defaults to float16. Plans carry this effective precision so the
+    float32 retry is never enqueued when it would repeat the auto attempt
+    (D-NR1): for BERT/RoBERTa, FP32-auto followed by an FP32 retry are the
+    same effective plan (identical cps1 identity once resolved)."""
+    if task == "generation":
+        return "float16"
+    return "float32" if family in ("bert", "roberta") else "float16"
+
+
+def _accepts_precision(fn):
+    # Unwrap unittest.mock side_effect callables: a MagicMock's own
+    # signature is (*args, **kwargs) and would misleadingly accept
+    # precision= even when the underlying fake does not.
+    target = getattr(fn, "side_effect", None)
+    if not callable(target):
+        target = fn
+    try:
+        params = _inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    return "precision" in params or any(
+        param.kind == _inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _bound_text_registry(*, snapshot, output, task, length, progress, family, state):
+    """Bind StrategyRegistry callables to the existing live adapters.
+
+    ``mlprogram-auto`` calls the adapter with no precision argument (its
+    legacy default, resolved by _effective_auto_precision for plan
+    identity); ``mlprogram-float32`` passes precision="float32" when the
+    adapter accepts it; the direct strategies wrap bert_native /
+    decoder_native unchanged. MLProgram adapters can return a graph
+    normalized from the actual TorchScript module passed to Core ML.
+    """
+    registry = StrategyRegistry()
+    mlprogram = decoders if task == "generation" else encoders
+    native = decoder_native if task == "generation" else bert_native
+    native_id = "decoder-direct" if task == "generation" else "bert-direct"
+    effective = _effective_auto_precision(task, family)
+
+    def make(module, strategy_id, precision_kwarg):
+        def run(ctx):
+            state["last_info"] = None
+            state["graph"] = None
+            state["missing_package"] = False
+            shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
+            try:
+                if precision_kwarg is not None and _accepts_precision(module.convert):
+                    info = module.convert(snapshot, output, task, length, progress,
+                                          precision=precision_kwarg)
+                else:
+                    info = module.convert(snapshot, output, task, length, progress)
+            except Exception as exc:
+                state["errors"].setdefault(strategy_id, exc)
+                if state["first_error"] is None:
+                    state["first_error"] = exc
+                raise
+            state["last_info"] = info or {}
+            state["infos"][strategy_id] = state["last_info"]
+            if isinstance(state["last_info"].get("graph"), dict):
+                state["graph"] = state["last_info"]["graph"]
+            refs = ["Model.mlpackage"] if (output / "Model.mlpackage" / "Manifest.json").is_file() else []
+            if not refs:
+                state["missing_package"] = True
+            return {"mlpackageRefs": refs, "diagnostic": None}
+        return run
+
+    def source_check(ctx):
+        from . import text_source
+        model = text_source.load(snapshot, task)
+        text_source.infer(snapshot, task, "test", 1, length, model)
+        return {"ref": "source", "diagnostic": "source ok"}
+
+    registry.register(StrategySpec("mlprogram-auto", "mlprogram", precision=effective),
+                      make(mlprogram, "mlprogram-auto", None))
+    registry.register(StrategySpec("mlprogram-float32", "mlprogram", precision="float32"),
+                      make(mlprogram, "mlprogram-float32", "float32"))
+    registry.register(StrategySpec(native_id, "{family}-direct", precision="float32"),
+                      make(native, native_id, None))
+    registry.register(StrategySpec("source-fallback", "source-only", precision=None,
+                                   kind="fallback"), source_check)
+    return registry
+
+
+def _persist_graph(output, state):
+    """Write graph.json via dumps_graph only for a graph an adapter
+    actually captured/returned on this path; returns its cgf1 fingerprint."""
+    graph = state.get("graph")
+    if not isinstance(graph, dict):
+        return None
+    try:
+        text = dumps_graph(graph)
+    except Exception:
+        return None
+    (output / "graph.json").write_text(text, encoding="utf-8")
+    return graph.get("fingerprint")
+
+
+def _write_conversion_record(output, *, plan, result, attempts, failures, fallback,
+                             manifest_status, graph_fingerprint):
+    """Additive sidecar; bridge.json schema 1/2 shape is unchanged."""
+    record = {
+        "planSignature": plan.signature() if plan is not None else None,
+        "strategyId": result.strategy_id,
+        "precision": plan.precision if plan is not None else None,
+        "attempts": attempts,
+        "outcome": result.outcome,
+        "validationStatus": result.validation_status,
+        "failures": [failure.to_dict() for failure in failures],
+        "fallback": fallback,
+        "manifestStatus": manifest_status,
+        "graphFingerprint": graph_fingerprint,
+    }
+    (output / "conversion-record.json").write_text(
+        json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return record
+
+
 def convert(request, progress):
     progress("Checking model configuration")
     metadata, source, files = inspect(request)
@@ -64,9 +189,9 @@ def convert(request, progress):
     if metadata["task"] in modalities.TASKS:
         return convert_modality(request, metadata, source, files, progress)
     task = metadata["task"]
-    adapter = decoders if task == "generation" else encoders
-    if metadata["format"].endswith("-direct"):
-        adapter = decoder_native if task == "generation" else bert_native
+    native = decoder_native if task == "generation" else bert_native
+    native_id = "decoder-direct" if task == "generation" else "bert-direct"
+    primary_direct = metadata["format"].endswith("-direct")
     library = Path(request["library"]).expanduser().resolve()
     library.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[^A-Za-z0-9._-]", "-", metadata["repository"].split("/")[-1])[:80].strip(".-") or "model"
@@ -85,54 +210,109 @@ def convert(request, progress):
         if any(not 0 <= tid < metadata["vocabSize"] for tid in tok.get_vocab().values()):
             raise ValueError("This tokenizer contains IDs outside the model vocabulary.")
         shutil.copyfile(snapshot / "tokenizer.json", output / "tokenizer.json")
-        try:
-            info = adapter.convert(snapshot, output, task, metadata["length"], progress)
-        except Exception as first_error:
-            native = decoder_native if task == "generation" else bert_native
+        # Registry-bound conversion (P-03b): plans come from
+        # plan_candidates and execute via run_with_retries over bound
+        # adapter callables. Phase order mirrors the legacy branches:
+        # convert failure -> direct native (auto only); validation
+        # failure -> a *different* float32 plan when viable; a phase
+        # ending non-validated -> direct native (R-A1, auto only);
+        # exhausted strategies -> validated source fallback as
+        # alternative. Failures accumulate across attempts/phases (R-A2).
+        effective_auto = _effective_auto_precision(task, metadata["family"])
+        state = {"infos": {}, "errors": {}, "first_error": None,
+                 "first_validation_error": None, "last_info": None,
+                 "missing_package": False, "graph": None}
+        registry = _bound_text_registry(
+            snapshot=snapshot, output=output, task=task,
+            length=metadata["length"], progress=progress,
+            family=metadata["family"], state=state)
+        attempts, failures, plans_seen = [], [], {}
+
+        def validate(req):
+            try:
+                return validate_text(snapshot, output, metadata, progress)
+            except ValueError as exc:
+                if state["first_validation_error"] is None:
+                    state["first_validation_error"] = exc
+                raise
+
+        def run_phase(strategy_ids):
+            plans = plan_candidates(
+                registry, dict(metadata), strategy_ids=strategy_ids,
+                retry_budget=max(0, len(strategy_ids) - 1))
+            for planned in plans:
+                plans_seen[planned.strategy_id] = planned
+            phased = run_with_retries(plans, registry=registry, validate=validate)
+            attempts.extend(phased.attempts)
+            failures.extend(phased.failures)
+            return phased, plans_seen[phased.strategy_id]
+
+        if primary_direct:
+            result, plan = run_phase([native_id])
+        else:
+            first_ids = ["mlprogram-auto"]
+            if (effective_auto != "float32"
+                    and request.get("exporter", "auto") == "auto"):
+                # A different viable strategy (D-NR1 guard): for
+                # BERT/RoBERTa the auto attempt already ran at float32,
+                # so an FP32 retry would be identical and is not enqueued.
+                # R-A3 zero-drift: the legacy FP32 retry was also gated on
+                # exporter=="auto"; a pinned-mlprogram request falls back
+                # on validation failure instead of enqueueing FP32. (The
+                # cps1 signature, which includes strategyId, remains the
+                # identical-plan backstop in run_with_retries.)
+                first_ids.append("mlprogram-float32")
+            result, plan = run_phase(first_ids)
+        # R-A4: a missing package must not short-circuit here. Such an
+        # attempt reports outcome="failed" (no refs), so it flows to the
+        # native phase below and then to the source fallback.
+        if ((result.outcome == "failed" or result.validation_status != "validated")
+                and not primary_direct
+                and request.get("exporter", "auto") == "auto"):
             raw = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
-            recovered = False
-            if request.get("exporter", "auto") == "auto" and adapter != native and native.supports_config(raw, task):
-                progress("Trying the direct exporter after the first conversion failed")
-                shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
-                try:
-                    info = native.convert(snapshot, output, task, metadata["length"], progress)
+            if native.supports_config(raw, task):
+                progress("Trying the direct exporter after the first conversion did not validate")
+                result, plan = run_phase([native_id])
+                # R-A4: claim the direct format only when the native
+                # strategy actually produced a validated package.
+                if result.validated:
                     metadata["format"] = f"{metadata['family']}-direct"
-                    recovered = True
-                except Exception:
-                    pass
-            if not recovered:
-                try:
-                    return text_fallback(snapshot, output, dest, metadata, files, first_error, progress)
-                except Exception:
-                    raise first_error
-        if not (output / "Model.mlpackage" / "Manifest.json").is_file():
-            raise ValueError("The exporter did not create a Core ML package.")
-        try:
-            validated, diagnostic = validate_text(snapshot, output, metadata, progress)
-        except ValueError as validation_error:
-            recovered = False
-            if adapter in (encoders, decoders) and request.get("exporter", "auto") == "auto":
-                try:
-                    progress("Retrying text conversion at full precision")
-                    shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
-                    info = adapter.convert(snapshot, output, task, metadata["length"], progress, precision="float32")
-                    validated, diagnostic = validate_text(snapshot, output, metadata, progress)
-                    if validated:
-                        metadata["precision"] = "float32"
-                        recovered = True
-                except Exception:
-                    pass
-            if not recovered:
-                try:
-                    return text_fallback(snapshot, output, dest, metadata, files, validation_error, progress)
-                except Exception:
-                    raise validation_error
+        if result.outcome == "failed" or result.validation_status == "validation-failed":
+            if result.validation_status == "validation-failed" and state["first_validation_error"] is not None:
+                primary_error = state["first_validation_error"]
+            elif state["first_error"] is not None:
+                primary_error = state["first_error"]
+            else:
+                primary_error = ValueError(result.failure.reason if result.failure else "conversion failed")
+            _write_conversion_record(
+                output, plan=plan, result=result, attempts=attempts, failures=failures,
+                fallback={"kind": "source", "status": "alternative", "ref": "source",
+                          "diagnostic": str(primary_error)},
+                manifest_status="alternative",
+                graph_fingerprint=_persist_graph(output, state))
+            try:
+                return text_fallback(snapshot, output, dest, metadata, files, primary_error, progress)
+            except Exception:
+                raise primary_error
+        info = state["infos"].get(result.strategy_id) or {}
         if info.get("precision"):
             metadata["precision"] = info["precision"]
-        manifest = dict(metadata, schema=1, labels=info["labels"], eosIDs=info.get("eos_token_ids", []),
-                        validated=validated, diagnostic=diagnostic, hasSource=True)
-        if validated:
-            manifest["status"] = "full"
+        elif result.strategy_id == "mlprogram-float32" and result.validated:
+            metadata["precision"] = "float32"
+        fields = published_status_fields(result)
+        manifest = dict(metadata, schema=1, labels=info["labels"],
+                        eosIDs=info.get("eos_token_ids", []),
+                        validated=fields["validated"], diagnostic=fields["diagnostic"],
+                        hasSource=True, components=fields["components"])
+        # X1: always publish an explicit status. Swift LocalModel defaults a
+        # missing schema-1 status to "legacy" (runnable) — an unvalidated
+        # package must be explicit "blocked" (visible, non-runnable) instead.
+        manifest["status"] = fields["status"]
+        assert_publishable(manifest)
+        _write_conversion_record(
+            output, plan=plan, result=result, attempts=attempts, failures=failures,
+            fallback=None, manifest_status=result.manifest_status,
+            graph_fingerprint=_persist_graph(output, state))
         (output / "bridge.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         # Rename the complete trio together. Existing models are never overwritten.
         progress("Saving the package, tokenizer and model details")
@@ -188,6 +368,12 @@ def convert_modality(request, metadata, source, files, progress):
                 diagnostic = f"Whisper conversion failed: {exc}"
         elif not clip and has_source:
             diagnostic = "Core ML conversion for this task is not implemented; the local source model loaded."
+        # Component-level captures survive only while their corresponding
+        # package survives the enclosing multimodal validation.
+        for graph_path in output.glob("*.graph.json"):
+            package_name = graph_path.name[:-len(".graph.json")] + ".mlpackage"
+            if package_name not in components:
+                graph_path.unlink()
         manifest = dict(metadata, schema=2, labels=labels, eosIDs=[], status=status,
                         diagnostic=diagnostic[:1000], components=components,
                         validated=validated, hasSource=has_source)
@@ -224,12 +410,33 @@ def validate_text(snapshot, output, metadata, progress):
     return True, "Saved package compared with source on a masked synthetic input using CPU."
 
 
+def _fallback_prompt(tok, task, length):
+    """Choose a round-trippable token even for closed vocabularies without UNK."""
+    limit = length - int(task == "generation")
+
+    def usable(text):
+        try:
+            return bool(text.strip()) and 0 < len(tok.encode(text, add_special_tokens=True).ids) <= limit
+        except Exception:
+            # Some tokenizers reject any out-of-vocabulary input outright.
+            return False
+
+    if usable("test"):
+        return "test"
+    for index in range(min(tok.get_vocab_size(), 256)):
+        text = tok.decode([index], skip_special_tokens=True)
+        if usable(text):
+            return text
+    raise ValueError("No usable source validation prompt within the selected context.")
+
+
 def text_fallback(snapshot, output, dest, metadata, files, conversion_error, progress):
     from . import text_source
     progress("Checking the local text source as a fallback")
     model = text_source.load(snapshot, metadata["task"])
     # Check an actual local prediction before advertising the source engine.
-    text_source.infer(snapshot, metadata["task"], "test", 1, metadata["length"], model)
+    prompt = _fallback_prompt(tokenizer(snapshot / "tokenizer.json"), metadata["task"], metadata["length"])
+    text_source.infer(snapshot, metadata["task"], prompt, 1, metadata["length"], model)
     shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
     labels = []
     if metadata["task"] == "classification":

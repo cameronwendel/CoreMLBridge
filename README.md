@@ -68,7 +68,7 @@ Source weight size is not a memory estimate. Conversion may need several times t
 | Image and text | CLIP image and text towers with cosine comparison | Enter a caption to score. If one tower fails, PyTorch can run that tower after joint parity checks. |
 | Other image and text checkpoints | Local source where the installed processor and generation class work | Generic vision-language conversion and model-specific chat templates remain open. |
 
-The media worker still needs local processor files. Media runs reload a Python process each time. For large models this can dominate latency.
+Text embedding, classification and generation requests using the source engine can reuse two resident sessions per worker. The media worker still needs local processor files. Media runs reload a Python process each time. For large models this can dominate latency.
 
 ## Inference and hardware
 
@@ -85,9 +85,9 @@ The initial test normally compares CPU, CPU + GPU, CPU + Neural Engine and all d
 
 **Balanced** targets an initial text update within one second. Change the target or select Fastest Start, Fastest Completion or Maximum Throughput. A benchmark measures a decoded prefix, while live requests measure delivery to UI state. Neither measures physical screen presentation. Single-result tasks use completion time. Three eligible observations each for at least two competing configurations in the current workload category take priority over predictions. Otherwise, the short fixture supplies the default. For single-result tasks and Fastest Completion, similar workloads can break a close race between qualified choices. The alternative must be within 10% of the benchmark winner and have a predicted latency improvement above 10%, with both confidence scores at least 0.60. These are initial heuristics, not calibrated probabilities. No prompts or generated content are saved in performance profiles. A new workload or sustained slowdown requests a fresh background comparison.
 
-The app keeps two local histories of up to 256 samples each, one for synthetic comparisons and one for live calls. Similarity uses model metadata, input size buckets, precision, device, power and thermal conditions. Batch size is unknown in the interactive path. The predictor weights nearby, recent observations more heavily and lowers confidence for unstable timing or failures. The app shows the routing reason under Performance. **Forget shared learning** clears both histories. **Reset measurements** clears the selected model’s timings independently.
+The app keeps two local histories of up to 256 samples each, one for synthetic comparisons and one for live calls. Similarity uses model metadata, input size buckets, precision, device, power and thermal conditions. Text requests use batch one, including each separate embedding comparison call. Media batch size remains unknown. The predictor weights nearby, recent observations more heavily and lowers confidence for unstable timing or failures. The app shows the routing reason under Performance. **Forget shared learning** clears both histories. **Reset measurements** clears the selected model’s timings independently.
 
-Turn off **Choose engine automatically** to lock an engine and compute policy. Choosing a precision locks that copy. A failed lock remains selected. Automatic mode can retry on CPU or fall back to the retained source before the first streamed prefix. Failures and retries do not qualify for the timing history. Resetting measurements preserves the manual lock.
+Turn off **Choose engine automatically** to lock an engine and compute policy. The precision picker can independently pin the original or a validated copy. Select Automatic to resume precision selection. A failed lock remains selected. Automatic mode can retry on CPU or fall back to the retained source before the first streamed prefix. Failures and retries do not qualify for the timing history. Resetting measurements preserves the manual lock.
 
 **Require ANE plan** checks for a preferred Neural Engine operation on the Swift path and disables automatic retry. The Python media path rejects that strict choice. Apple's compute plans alone cannot confirm which device executed a prediction. See [ANE verification](ANE-VERIFICATION.md) for the separate profiling procedure.
 
@@ -100,6 +100,8 @@ For eligible ML Program text encoders, compression trials start from the origina
 **Export Core ML** copies validated components to a new folder with processor assets where available, a manifest and a standalone Swift component verifier. Partial CLIP exports identify the missing tower. The host application supplies preprocessing, tokenization, decoding and state management. Review the source model's license before shipping weights.
 
 ## Tests
+
+See the [four-checkpoint validation report](docs/wave6/VALIDATION.md) for pinned revisions, local media comparisons and the 100-request source test.
 
 ```sh
 ./scripts/test.sh

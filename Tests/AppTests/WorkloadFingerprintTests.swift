@@ -39,4 +39,18 @@ final class WorkloadFingerprintTests: XCTestCase {
         XCTAssertTrue(negative.features.allSatisfy { $0.isFinite && (0...1).contains($0) })
         XCTAssertTrue(negative.key.hasPrefix("wf1:"))
     }
+
+    func testBatchEvidenceAndUnknowns() throws {
+        let item = try model(repository: "fixture")
+        func fingerprint(_ size: Int?) -> WorkloadFingerprint {
+            WorkloadFingerprint(model: item, textBytes: 10, paired: true, tokenLimit: 1,
+                                media: nil, precision: "original", batchSize: size)
+        }
+        XCTAssertEqual(WorkloadFingerprint.requestBatch(for: .embedding), 1)
+        XCTAssertNil(WorkloadFingerprint.requestBatch(for: .imageText))
+        XCTAssertEqual(fingerprint(nil).key, fingerprint(-1).key)
+        XCTAssertEqual(fingerprint(nil).key, fingerprint(0).key)
+        XCTAssertEqual(Set([nil, 1, 4, 16].map { fingerprint($0).key }).count, 4)
+        XCTAssertEqual(fingerprint(1).features.count, fingerprint(nil).features.count)
+    }
 }

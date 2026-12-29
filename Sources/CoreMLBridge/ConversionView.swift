@@ -122,6 +122,12 @@ struct ConversionView: View {
                 .font(.callout).foregroundStyle(.orange)
         }
 
+        if workspace.error != nil && workspace.operation == nil {
+            Label("This attempt failed; the diagnostic is shown above. Fix the cause — for example edit the source, or choose a configured Python interpreter in Settings — then check the model again. Changing the source clears the previous preview and error.", systemImage: "wrench.and.screwdriver")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+
         let checked = workspace.preview != nil
         ActionRow(workspace: workspace, title: checked ? "Convert to Core ML" : "Check model",
                   icon: checked ? "arrow.down.doc" : "magnifyingglass",

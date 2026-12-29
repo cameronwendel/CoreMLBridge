@@ -135,7 +135,9 @@ class DecoderExportTests(unittest.TestCase):
                 model = _tiny_decoder(family, snapshot)
                 dest = snapshot / "export"
                 metadata = convert(snapshot, dest, "generation", 8, lambda _: None)
-                self.assertEqual(metadata, {"labels": [], "eos_token_ids": [2, 3]})
+                self.assertEqual(metadata["labels"], [])
+                self.assertEqual(metadata["eos_token_ids"], [2, 3])
+                self.assertEqual(metadata["graph"]["capture"]["method"], "torchscript")
                 exported = ct.models.MLModel(
                     str(dest / "Model.mlpackage"), compute_units=ct.ComputeUnit.CPU_ONLY
                 )

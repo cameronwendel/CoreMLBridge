@@ -23,9 +23,12 @@ public enum Exploration {
             index = remainder < 0 ? remainder + challengers.count : remainder
         } else {
             func score(_ choice: EngineChoice) -> Double {
-                guard let e = estimates[choice], e.milliseconds.isFinite, e.milliseconds > 0,
+                // A missing estimate is genuinely unexplored; a malformed one
+                // must not be mistaken for evidence of a promising candidate.
+                guard let e = estimates[choice] else { return -.infinity }
+                guard e.milliseconds.isFinite, e.milliseconds > 0,
                       e.confidence.isFinite, (0...1).contains(e.confidence), e.samples > 0 else {
-                    return -.infinity
+                    return .infinity
                 }
                 // Optimistic latency gives under-sampled choices a chance without
                 // allowing a confidence value to produce negative timings.

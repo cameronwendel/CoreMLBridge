@@ -10,6 +10,25 @@ public struct BenchmarkResult: Codable, Sendable {
     public let medianMilliseconds: Double
     public let plan: String
     public let quality: String
+    /// Absent on reports saved before hardware evidence was recorded.
+    public private(set) var hardwareEvidence: HardwareEvidence? = nil
+
+    func recordingEvidence() -> Self {
+        var row = self
+        row.hardwareEvidence = HardwareEvidence(engine: engine, policy: policy, plan: plan)
+        return row
+    }
+    public var failedValidation: Bool {
+        !qualified && (quality == "Failed repeatability" || quality == "Differs from reference")
+    }
+
+    static func assessment(repeats: Int, required: Int, consistent: Bool,
+                           referenceValidated: Bool, matches: Bool) -> String {
+        if repeats < required { return "Provisional: only \(repeats) of \(required) repeats completed" }
+        if !consistent { return "Failed repeatability" }
+        if !referenceValidated { return "Provisional: reference not validated against source" }
+        return matches ? "Matches validated reference" : "Differs from reference"
+    }
     public let qualified: Bool
     /// First decoded prefix ready for UI delivery; not measured on screen.
     public let firstReadyMilliseconds: Double?
@@ -45,9 +64,12 @@ public actor BenchmarkRunner {
         let policies: [ComputePolicy] = [.cpuOnly, .cpuAndGPU, .cpuAndNeuralEngine, .all]
         var candidates = model.components.isEmpty ? [] : policies.map { ("coreml", $0) }
         if model.hasSource { candidates.append(("source", .cpuOnly)) }
-        if !background, model.validated, let challenger = initialChallenger,
+        var quickPolicy: ComputePolicy?
+        if !background, model.validated, !model.components.isEmpty, let challenger = initialChallenger,
            challenger.engine == "coreml", challenger.policy != .cpuOnly, policies.contains(challenger.policy) {
-            candidates.removeAll { $0.0 == "coreml" && $0.1 != .cpuOnly && $0.1 != challenger.policy }
+            quickPolicy = challenger.policy
+            candidates.removeAll { $0.0 == "coreml" && $0.1 == challenger.policy }
+            candidates.insert(("coreml", challenger.policy), at: 1)
         }
         if background, let shortlist {
             let requested = Set(shortlist)
@@ -77,7 +99,13 @@ public actor BenchmarkRunner {
         var firstSuccess: ContinuousClock.Instant?
         for (name, policy) in candidates {
             try Task.checkCancellation()
-            // Each source invocation starts a new worker and reloads weights.
+            // A failed prediction must not eliminate the other policies.
+            // Preserve the original time budget when expanding the search.
+            if name == "coreml", policy != .cpuOnly, let quickPolicy, policy != quickPolicy,
+               results.contains(where: { $0.engine == "coreml" && $0.policy == quickPolicy && $0.qualified }) {
+                continue
+            }
+            // The first source invocation can include worker and weight loading.
             // Defer it when a validated Core ML comparison already exists.
             if !background && name == "source" && results.contains(where: { $0.engine == "coreml" && $0.qualified }) {
                 await progress("Source comparison queued for idle time")
@@ -126,8 +154,8 @@ public actor BenchmarkRunner {
                 let matches = reference.map { Self.sameOutput($0, cold.output) } ?? false
                 let requiredRuns = background ? 5 : 3
                 let qualified = times.count == requiredRuns && consistent && matches && referenceValidated
-                let quality = times.count < requiredRuns ? "Provisional: only \(times.count) of \(requiredRuns) repeats completed" : !consistent ? "Failed repeatability" : !matches ? "Differs from reference" :
-                    (referenceValidated ? "Matches validated reference" : "Provisional: reference not validated against source")
+                let quality = BenchmarkResult.assessment(repeats: times.count, required: requiredRuns,
+                    consistent: consistent, referenceValidated: referenceValidated, matches: matches)
                 let sorted = times.sorted()
                 let outputItems: Int
                 if case .generation(_, let tokens, _) = cold.output { outputItems = tokens }
@@ -136,7 +164,7 @@ public actor BenchmarkRunner {
                     coldMilliseconds: coldTime, warmMilliseconds: times,
                     medianMilliseconds: sorted.isEmpty ? coldTime : sorted[sorted.count / 2], plan: cold.plan,
                     quality: quality, qualified: qualified, firstReadyMilliseconds: firstReady,
-                    outputItems: outputItems, firstVisibleMilliseconds: nil))
+                    outputItems: outputItems, firstVisibleMilliseconds: nil).recordingEvidence())
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -145,7 +173,7 @@ public actor BenchmarkRunner {
         }
         let winner = results.filter(\.qualified)
             .min { $0.medianMilliseconds < $1.medianMilliseconds }
-        let method = model.details.task.requiresMedia ? "media worker reloads each run" : "Core ML repeated session, source reloads each run"
+        let method = model.details.task.requiresMedia ? "media worker reloads each run" : "Core ML repeated session, eligible text source sessions may be reused"
         return BenchmarkReport(results: results, failures: failures, recommended: winner,
                                workload: "\(model.details.task.rawValue), limit \(limit) · \(method)",
                                createdAt: Date())

@@ -1,6 +1,40 @@
 import BridgeKit
 import SwiftUI
 
+private enum PrecisionSelection: Hashable {
+    case automatic
+    case pinned(String?)
+}
+
+/// Label a compute-plan summary at the Planned evidence level. A plan reports
+/// preferred devices only; it never proves Neural Engine execution, so the
+/// text must say so wherever the raw plan string is shown.
+func plannedPlanLabel(_ plan: String) -> String {
+    plan.isEmpty
+        ? "No compute plan reported; Planned evidence is unavailable."
+        : "Planned preferred devices (not verified Neural Engine execution): \(plan)"
+}
+
+/// Hardware evidence describes placement claims, independently of benchmark timing.
+func hardwareEvidenceLabel(_ evidence: HardwareEvidence?) -> String {
+    guard let evidence else { return "Hardware evidence unavailable for this saved benchmark." }
+    return "Hardware evidence · \(evidence.level.rawValue.capitalized) · \(evidence.reason)"
+}
+
+/// Last-run label from the observation Workspace recorded for the most
+/// recent finished attempt (`lastTiming`, set by `Workspace.observe`
+/// from the choice attempted and, on success, the finished run's
+/// policy). A succeeded run is labeled executed; a failed attempt is
+/// labeled attempted and failed, never executed. This is deliberately
+/// distinct from the next-run selection shown above it.
+func lastMeasuredLabel(_ latest: PerformanceObservation) -> String {
+    let timing = "· \(Int(latest.completionMilliseconds)) ms"
+        + (latest.firstVisibleMilliseconds.map { " · first UI update \(Int($0)) ms" } ?? "")
+    return latest.succeeded
+        ? "Last executed · \(latest.choice.title) \(timing)"
+        : "Last attempted · \(latest.choice.title) · failed \(timing)"
+}
+
 struct PerformanceView: View {
     @Bindable var workspace: Workspace
     let model: LocalModel
@@ -32,14 +66,33 @@ struct PerformanceView: View {
                             }
                         }
                     }
+                    if workspace.manualSelectionPending {
+                        Text("Choose a configuration before running.").foregroundStyle(.orange)
+                    }
                     Text("A locked configuration stays selected if it fails.").font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
-                    Picker("Precision", selection: Binding<String?>(get: { workspace.performance.selectedPrecision }, set: { workspace.setPrecision($0) })) {
-                        Text("Original").tag(Optional<String>.none)
-                        ForEach(workspace.performance.variants.keys.sorted(), id: \.self) { key in Text(key).tag(Optional(key)) }
+                    Picker("Precision", selection: Binding<PrecisionSelection>(
+                        get: {
+                            workspace.performance.precisionPinned == true
+                                ? .pinned(workspace.performance.selectedPrecision) : .automatic
+                        },
+                        set: { selection in
+                            switch selection {
+                            case .automatic: workspace.useAutomaticPrecision()
+                            case .pinned(let name): workspace.setPrecision(name)
+                            }
+                        })) {
+                        Text("Automatic").tag(PrecisionSelection.automatic)
+                        Text("Original").tag(PrecisionSelection.pinned(nil))
+                        ForEach(workspace.performance.variants.keys.sorted(), id: \.self) { key in
+                            Text(key).tag(PrecisionSelection.pinned(key))
+                        }
                     }.fixedSize()
-                    if let recommendation = workspace.recommendation { Text((workspace.automatic ? "Recommended · " : "Locked · ") + recommendation.title).foregroundStyle(.secondary) }
+                    if workspace.performance.precisionPinned != true {
+                        Text(workspace.performance.selectedPrecision ?? "Original").foregroundStyle(.secondary)
+                    }
+                    if let recommendation = workspace.recommendation { Text(recommendationText(recommendation)).foregroundStyle(.secondary) }
                     Spacer()
                 }
                 HStack {
@@ -52,13 +105,16 @@ struct PerformanceView: View {
                     .disabled(workspace.busy)
                     .help("Clear cross-model estimates while keeping per-model measurements and manual locks.")
                 Text(workspace.backgroundStatus).font(.callout).foregroundStyle(.secondary)
+                Toggle("Pause background optimization", isOn: $workspace.optimizationSettings.paused)
                 if let latest = workspace.lastTiming {
-                    Text("Last request · \(latest.choice.title) · \(Int(latest.completionMilliseconds)) ms" + (latest.firstVisibleMilliseconds.map { " · first UI update \(Int($0)) ms" } ?? ""))
+                    Text(lastMeasuredLabel(latest))
                         .font(.callout)
                 }
                 if let report = workspace.currentBenchmark {
                     Divider()
-                    Text("Benchmark · \(report.workload)").font(.headline)
+                    Text("Measured benchmark · \(report.workload)").font(.headline)
+                    Text("Timings in this section are measured on this Mac for this fixture. Estimated values elsewhere are labeled predicted; targets are labeled target.")
+                        .font(.caption).foregroundStyle(.secondary)
                     if report.results.filter(\.qualified).count == 1 {
                         Text("Only one configuration qualified. The comparison is provisional.")
                     } else if !report.results.contains(where: \.qualified) {
@@ -69,7 +125,8 @@ struct PerformanceView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             BenchmarkTiming(row: row)
                             if let first = row.firstReadyMilliseconds { Text("First text ready · \(first, specifier: "%.0f") ms (not visible latency)").font(.caption) }
-                            Text(row.quality + " · " + row.plan).font(.caption).foregroundStyle(.secondary)
+                            Text(row.quality).font(.caption).foregroundStyle(.secondary)
+                            Text(hardwareEvidenceLabel(row.hardwareEvidence)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     ForEach(Array(report.failures.enumerated()), id: \.offset) { _, failure in
@@ -86,9 +143,22 @@ struct PerformanceView: View {
                         }
                     }
                 }
-                Text("Neural Engine activity is unverified unless a runtime trace confirms it. Compute plans do not prove execution.")
+                Text("Hardware evidence does not establish Neural Engine execution; a runtime trace is needed to confirm it.")
                     .font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+    }
+
+    /// Label a next-run selection by where it came from: a manual lock,
+    /// a measurement on this (or a similar) workload, or a prediction
+    /// from similar workloads. Predictions are never presented as
+    /// measurements, and none of these labels claim anything executed.
+    private func recommendationText(_ choice: EngineChoice) -> String {
+        switch workspace.recommendationBasis {
+        case .manualLock: return "Next-run selection · Locked · " + choice.title
+        case .measured: return "Next-run selection · Measured recommendation · " + choice.title
+        case .predicted: return "Next-run selection · Predicted recommendation · " + choice.title
+        case .unavailable: return "Next-run selection · Recommendation (evidence basis unavailable) · " + choice.title
         }
     }
 }

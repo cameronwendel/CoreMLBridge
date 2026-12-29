@@ -166,4 +166,15 @@ def convert(
     )
     dest.mkdir(parents=True, exist_ok=True)
     model.save(str(dest / "Model.mlpackage"))
-    return {"labels": [], "eos_token_ids": eos}
+    # Capture the exact trace passed to ct.convert. Graph capture is
+    # observational: unsupported graphs must not prevent conversion.
+    graph = None
+    try:
+        import torch
+        from .graph_capture import graph_from_torchscript
+        ids = torch.zeros((1, length), dtype=torch.int32)
+        mask = torch.ones_like(ids)
+        graph = graph_from_torchscript(traced, (ids, mask))
+    except Exception:
+        pass
+    return {"graph": graph, "labels": [], "eos_token_ids": eos}

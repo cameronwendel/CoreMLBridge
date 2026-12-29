@@ -19,7 +19,6 @@ struct BridgeApp: App {
             CommandGroup(after: .newItem) {
                 Button("New Conversion") { workspace.select(.convert) }
                     .keyboardShortcut("n")
-                    .disabled(workspace.busy)
                 Button("Open Transformers Folder…") {
                     if let folder = chooseLocation("Open Transformers folder") { workspace.useFolder(folder) }
                 }
@@ -70,6 +69,27 @@ extension ModelTask {
     }
 }
 
+extension LocalModel {
+    var statusSymbol: String {
+        switch status {
+        case "full": return "checkmark.seal.fill"
+        case "legacy": return "clock.arrow.circlepath"
+        case "hybrid": return "puzzlepiece.extension.fill"
+        case "alternative": return "arrow.triangle.2.circlepath"
+        case "blocked": return "exclamationmark.octagon.fill"
+        default: return "questionmark.circle"
+        }
+    }
+
+    var statusTint: Color {
+        switch status {
+        case "full": return .green
+        case "blocked": return .orange
+        default: return .secondary
+        }
+    }
+}
+
 extension ModelDetails {
     var formatName: String {
         switch format {
@@ -90,14 +110,14 @@ struct Workbench: View {
     var body: some View {
         NavigationSplitView {
             List(selection: Binding<Selection?>(
-                get: { workspace.selection },
+                get: { workspace.browsingSelection ?? workspace.selection },
                 set: { if let item = $0 { workspace.select(item) } }
             )) {
                 Label("New conversion", systemImage: "plus.circle")
                     .tag(Selection.convert)
                     .padding(.vertical, 4)
                 Section("Local models") {
-                    if workspace.models.isEmpty {
+                    if workspace.models.isEmpty && workspace.libraryDiagnostics.isEmpty {
                         Text("Converted models will appear here.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -108,6 +128,8 @@ struct Workbench: View {
                                 Text(model.details.displayName).lineLimit(1).truncationMode(.middle)
                                 Text("\(model.details.task.title) · \(model.details.length)")
                                     .font(.caption).foregroundStyle(.secondary)
+                                Label(model.statusLabel, systemImage: model.statusSymbol)
+                                    .font(.caption2).foregroundStyle(model.statusTint).lineLimit(1)
                             }
                         } icon: {
                             Image(systemName: model.details.task.symbol)
@@ -120,8 +142,26 @@ struct Workbench: View {
                         }
                     }
                 }
+                if !workspace.libraryDiagnostics.isEmpty {
+                    Section("Blocked / unreadable records") {
+                        ForEach(workspace.libraryDiagnostics) { diagnostic in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label(diagnostic.folder.lastPathComponent, systemImage: "exclamationmark.octagon.fill")
+                                    .font(.callout).foregroundStyle(.orange)
+                                    .lineLimit(1).truncationMode(.middle)
+                                Text(diagnostic.message)
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .help(diagnostic.message)
+                            }
+                            .padding(.vertical, 3)
+                            .contextMenu {
+                                Button("Show in Finder") { reveal(diagnostic.folder) }
+                            }
+                        }
+                    }
+                }
             }
-            .disabled(workspace.busy)
             .navigationSplitViewColumnWidth(min: 196, ideal: 236, max: 330)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
@@ -141,24 +181,28 @@ struct Workbench: View {
         } detail: {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if let model = workspace.selectedModel {
+                    // Diagnostics first: a failed conversion's recovery actions
+                    // must be visible without scrolling past the form.
+                    ActivityView(workspace: workspace)
+                    if let browsed = workspace.browsingSelection {
+                        BrowsePreview(selection: browsed, models: workspace.models)
+                    } else if let model = workspace.selectedModel {
                         InferenceView(workspace: workspace, model: model)
                     } else {
                         ConversionView(workspace: workspace)
                     }
-                    ActivityView(workspace: workspace)
                 }
                 .padding(30)
                 .frame(maxWidth: 880, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .id(workspace.selection)
+            .id(workspace.browsingSelection ?? workspace.selection)
             .background(Color(nsColor: .windowBackgroundColor))
-            .navigationTitle(workspace.selectedModel == nil ? "Convert" : "Run model")
+            .navigationTitle(workspace.browsingSelection == nil ? (workspace.selectedModel == nil ? "Convert" : "Run model") : "Browse")
             .toolbar {
-                if let model = workspace.selectedModel {
+                if workspace.browsingSelection == nil, let model = workspace.selectedModel {
                     Button { export(model) } label: { Label("Export Core ML", systemImage: "square.and.arrow.up") }
-                        .disabled(workspace.busy || !model.validated || model.components.isEmpty)
+                        .disabled(workspace.busy || !model.validated || model.components.isEmpty || model.isBlocked)
                     Button { reveal(model) } label: { Label("Show in Finder", systemImage: "folder") }
                         .help("Show the exported Core ML package in Finder")
                 }
@@ -177,6 +221,10 @@ struct Workbench: View {
     private func reveal(_ model: LocalModel) {
         NSWorkspace.shared.activateFileViewerSelecting([model.components.first.map { model.folder.appendingPathComponent($0) } ?? model.folder])
     }
+
+    private func reveal(_ folder: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
+    }
 }
 
 struct ActivityView: View {
@@ -189,6 +237,13 @@ struct ActivityView: View {
                 Text(error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            HStack(spacing: 16) {
+                Button("Copy diagnostic") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(error, forType: .string)
+                }
+                SettingsLink { Text("Settings…") }
             }
         }
         if !workspace.messages.isEmpty {
@@ -272,6 +327,26 @@ struct SettingsView: View {
                 }
             }
             Text(url.path).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+}
+
+/// Read-only browsing keeps the running operation's model and profile intact.
+private struct BrowsePreview: View {
+    let selection: Selection
+    let models: [LocalModel]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if case .model(let url) = selection, let model = models.first(where: { $0.id == url }) {
+                Text(model.details.displayName).font(.title)
+                Text(model.details.repository)
+                Text("\(model.details.task.title) · \(model.details.length) · \(model.statusLabel)")
+            } else {
+                Text("New conversion").font(.title)
+            }
+            Text("Browsing while the current operation continues. The operation view returns when it finishes.")
+                .foregroundStyle(.secondary)
         }
     }
 }

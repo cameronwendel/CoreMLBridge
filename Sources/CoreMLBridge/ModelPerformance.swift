@@ -53,6 +53,8 @@ struct ModelPerformance: Codable {
     var variants: [String: URL] = [:]
     var variantBenchmarks: [String: BenchmarkReport] = [:]
     var selectedPrecision: String?
+    // Optional so profiles from earlier releases still decode.
+    var precisionPinned: Bool?
     var attempted: [String: String] = [:]
     var environment = ""
 
@@ -145,7 +147,7 @@ extension ModelPerformance {
         lastFull = nil
         variantBenchmarks = [:]
         attempted = [:]
-        if profile.manualLock == nil { selectedPrecision = nil }
+        if profile.manualLock == nil && precisionPinned != true { selectedPrecision = nil }
     }
 
     func hasSlowdown(_ values: [PerformanceObservation]) -> Bool {
@@ -158,7 +160,7 @@ extension ModelPerformance {
     // Only compare like-for-like encoder workloads. Require non-overlapping
     // central ranges in addition to a 5% gain before replacing the reference.
     mutating func selectPrecision() {
-        guard profile.manualLock == nil, let base = benchmark?.recommended else { return }
+        guard precisionPinned != true, profile.manualLock == nil, let base = benchmark?.recommended else { return }
         let original = base.warmMilliseconds.sorted()
         guard original.count >= 5 else { return }
         var best = base.medianMilliseconds

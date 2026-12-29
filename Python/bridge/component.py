@@ -40,6 +40,22 @@ def export(wrapper, samples, path, key, check=None):
                         or (check is not None and not check(actual, target))):
                     raise ValueError(f"Reloaded {key} differs from the source.")
                 results.append(actual)
+            # Capture only after this component has passed saved-package parity.
+            # A sidecar belongs to this specific package, not the entire model.
+            graph_path = path.with_suffix(".graph.json")
+            temporary_graph = path.with_suffix(".graph.json.tmp")
+            try:
+                from .graph import dumps_graph
+                from .graph_capture import graph_from_torchscript
+                args = tuple(torch.from_numpy(x) for x in samples[0].values())
+                graph = graph_from_torchscript(traced, args)
+                temporary_graph.write_text(dumps_graph(graph), encoding="utf-8")
+                temporary_graph.replace(graph_path)
+            except Exception:
+                try:
+                    temporary_graph.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return results
         except Exception as exc:
             failures.append(f"{precision}: {exc}"[:350])

@@ -41,6 +41,20 @@ final class AdaptiveTests: XCTestCase {
         XCTAssertNil(restored.recommendation)
     }
 
+    func testPrecisionPinSurvivesTimingResetAndProfileReload() throws {
+        var state = ModelPerformance()
+        state.selectedPrecision = "int8"
+        state.precisionPinned = true
+        state.clearTimings()
+        let restored = try JSONDecoder().decode(ModelPerformance.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(restored.selectedPrecision, "int8")
+        XCTAssertEqual(restored.precisionPinned, true)
+        XCTAssertNil(restored.profile.manualLock)
+        state.precisionPinned = nil
+        state.clearTimings()
+        XCTAssertNil(state.selectedPrecision)
+    }
+
     @MainActor
     func testExistingOfflinePackage() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRIDGE_OFFLINE_MODEL"] else {

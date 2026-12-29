@@ -104,14 +104,23 @@ test cannot isolate copies, dispatch, precision conversion or hardware time.
 At batch 16 CPU + NE p95 was 1.049 ms versus CPU 1.534 ms. These results are
 specific to fixed batch shapes. They exclude the time to fill a batch.
 
-The exported TOCs identify both ane-hw-intervals and CoreAIProfile in run 1.
-Only batch 1 was traced. The two TOCs do not establish any event counts.
-To export their rows from the authorized Terminal in the trace directory:
+## Final trace assessment for this recording
 
-```sh
-for p in cpu cpu-ane; do
-  for t in ane-hw-intervals CoreAIProfile; do
-    xcrun xctrace export --input "$p.trace" --xpath "/trace-toc/run[@number='1']/data/table[@schema='$t']" --output "$p-$t.xml"
-  done
-done
-```
+**Planned / unverified.** Only batch 1 was traced. Subsequent exports
+succeeded. The CPU-only control included one unrelated model load on the
+device-wide ANE channel. The CPU + NE trace included two compile/load
+events. All three events ended 3.0–4.6 seconds before prediction. None
+overlapped either prediction window. The channel lacks process IDs, and
+both CoreAIProfile tables were empty. The contaminated control illustrates
+why channel activity alone cannot establish which model ran.
+
+The CPU policy remains unverified and the CPU + NE policy has a plan
+only. This capture cannot establish either execution or absence of ANE
+work. The roughly 12.7% lower batch-16 median measures a policy difference
+in a separate untraced run. It cannot be cited as an ANE speedup.
+
+See [the aggregate evidence](docs/agents/TRACE-FINDINGS-09.md) for clocks
+and counts. Use [the export helper](scripts/ane-trace-export.sh) with a
+fresh output directory outside the repository. A new recording needs a
+clean CPU control and events linked to the correct model and process
+during prediction. Record batch 16 separately to investigate that result.

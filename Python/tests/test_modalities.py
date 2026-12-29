@@ -38,6 +38,32 @@ class ModalityTests(unittest.TestCase):
         self.assertEqual(metadata['format'], 'source-only')
         self.assertEqual(metadata['task'], 'generation')
 
+    def test_failed_component_does_not_publish_orphan_graph(self):
+        self.config('vit', 'ViTForImageClassification')
+        def fail_after_capture(folder, output, progress):
+            (output / 'Model.graph.json').write_text('{}')
+            raise ValueError('later validation failed')
+        with patch('bridge.modalities.load', return_value=(None, None)), \
+                patch('bridge.modalities.convert_image', side_effect=fail_after_capture):
+            folder = Path(pipeline.convert(self.request, lambda _: None)['path'])
+        self.assertEqual(json.loads((folder / 'bridge.json').read_text())['status'], 'alternative')
+        self.assertFalse((folder / 'Model.graph.json').exists())
+
+    def test_whisper_failed_outer_validation_removes_both_component_graphs(self):
+        self.config('whisper', 'WhisperForConditionalGeneration')
+        def fail_after_capture(folder, output, length, progress):
+            for name in ('Model', 'Decoder'):
+                (output / (name + '.graph.json')).write_text('{}')
+            raise ValueError('handoff mismatch')
+        with patch('bridge.modalities.load', return_value=(None, None)), \
+                patch('bridge.whisper_bridge.prepare', side_effect=fail_after_capture):
+            folder = Path(pipeline.convert(self.request, lambda _: None)['path'])
+        meta = json.loads((folder / 'bridge.json').read_text())
+        self.assertEqual(meta['status'], 'alternative')
+        self.assertIn('handoff mismatch', meta['diagnostic'])
+        self.assertFalse((folder / 'Model.graph.json').exists())
+        self.assertFalse((folder / 'Decoder.graph.json').exists())
+
     def test_approval_and_recovery_retain_source_and_diagnostic(self):
         self.config('vit', 'ViTForImageClassification')
         with self.assertRaisesRegex(ValueError, 'approved'):

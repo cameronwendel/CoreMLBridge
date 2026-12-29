@@ -2,8 +2,10 @@
 from pathlib import Path
 import shutil
 import time
+import uuid
 import numpy as np
 from .component import export, reference
+from .state import DecoderCacheSession
 
 
 def _stages(model, length):
@@ -31,6 +33,46 @@ def _stages(model, length):
 
     return Encoder().eval(), Decoder().eval()
 
+
+
+class _CachedSourceDecoder:
+    """Use real Whisper KV tensors only while they match full recomputation."""
+
+    def __init__(self, model, memory, length):
+        import torch
+        self.model = model
+        self.memory = torch.from_numpy(np.asarray(memory))
+        self.session_id = uuid.uuid4().hex
+        self.state = DecoderCacheSession(self.session_id, length)
+        self.fence = self.state.fence
+        self.enabled = True
+        self.used = False
+
+    def scores(self, ids, baseline, settings, first):
+        if not self.enabled:
+            return baseline
+        try:
+            import torch
+            new_tokens, past = self.state.input_for(self.session_id, ids, fence=self.fence)
+            with torch.no_grad():
+                output = self.model.model.decoder(
+                    input_ids=torch.tensor([new_tokens], dtype=torch.long),
+                    encoder_hidden_states=self.memory, past_key_values=past,
+                    use_cache=True, return_dict=True)
+                scores = self.model.proj_out(output.last_hidden_state[:, -1]).detach().cpu().numpy()
+            if (not np.isfinite(scores).all()
+                    or not np.allclose(scores, baseline, atol=1e-4, rtol=1e-4)
+                    or _next(scores, settings, first) != _next(baseline, settings, first)):
+                raise ValueError("Cached Whisper decoder differs from full recomputation.")
+            self.state.commit(self.session_id, ids, output.past_key_values, fence=self.fence)
+            self.used = True
+            return baseline
+        except Exception:
+            # Some model/cache versions do not support incremental decoding.
+            # Never reuse a possibly mutated cache after an error or mismatch.
+            self.state.reset(self.session_id, fence=self.fence)
+            self.enabled = False
+            return baseline
 
 def _step(ids, memory, length, pad):
     if not 0 < len(ids) <= length:
@@ -139,15 +181,23 @@ def run(request, manifest):
         encoder, decoder = _stages(model, settings["length"])
     features = _features(processor, audio, rate)
     memory = encoder.predict(features)["hidden_states"] if core else reference(encoder, features)
+    cached = (_CachedSourceDecoder(model, memory, settings["length"])
+              if not core and request.get("validateDecoderCache") is True else None)
     generated = []
     for _ in range(min(request["limit"], settings["length"] - len(ids))):
         inputs = _step(ids, memory, settings["length"], settings["pad"])
         scores = decoder.predict(inputs)["logits"] if core else reference(decoder, inputs)
+        if cached is not None:
+            scores = cached.scores(ids, scores, settings, not generated)
         token = _next(scores, settings, not generated)
         if token == settings["eos"]:
             break
         generated.append(token)
         ids.append(token)
-    return dict(text=processor.tokenizer.decode(generated, skip_special_tokens=True), outputTokens=len(generated),
-                elapsedMilliseconds=(time.perf_counter()-start)*1000,
-                plan=("Core ML encoder and decoder, ANE unverified" if core else "PyTorch CPU") + " · greedy English transcription")
+    result = dict(text=processor.tokenizer.decode(generated, skip_special_tokens=True), outputTokens=len(generated),
+                  elapsedMilliseconds=(time.perf_counter()-start)*1000,
+                  plan=("Core ML encoder and decoder, ANE unverified" if core else "PyTorch CPU") + " · greedy English transcription")
+    if cached is not None:
+        result["cacheValidation"] = ("fallback" if not cached.enabled else
+                                     "matched" if cached.used else "not-run")
+    return result

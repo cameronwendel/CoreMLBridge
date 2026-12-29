@@ -2,7 +2,11 @@
 
 December 28, 2026 · Apple Silicon Mac · macOS 27.4 · Core ML Tools 9.0 · PyTorch 2.5.1 · Transformers 4.57.3
 
-## Final checks
+## Current integration checks
+
+The [December 29 report](docs/wave6/VALIDATION.md) covers the packaged app, registry fallback, pretrained checkpoints and hardware limitations.
+
+## December 28 checks
 
 The offline Python suite passed 39 tests. The final Swift run against the packaged worker passed 24 tests and skipped the optional MiniLM source-checkpoint test. All nine text fixtures completed in the final app integration run. These suites were verified separately after the earlier stalls. The local ARM64 app passed strict ad hoc code-signature verification and its bundled worker files matched the checkout.
 

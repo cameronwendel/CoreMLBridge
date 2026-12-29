@@ -4,7 +4,7 @@ import BridgeKit
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
-    private func makeWorkspace() throws -> Workspace {
+    private func makeWorkspace(scriptOverride: URL? = nil) throws -> Workspace {
         let project = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let directory = FileManager.default.temporaryDirectory.appending(path: "Test Library \(UUID())")
@@ -19,9 +19,9 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertTrue(packaged.script.path.hasSuffix(".app/Contents/Resources/Python/worker.py"))
             script = packaged.script
         }
-        let paths = Locations(script: script, python: python, models: directory)
+        let paths = Locations(script: scriptOverride ?? script, python: python, models: directory)
         addTeardownBlock {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
+            defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
         return Workspace(locations: paths, defaults: defaults)
@@ -45,6 +45,72 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNotNil(workspace.error)
         workspace.source.source = "different"
         XCTAssertNil(workspace.error)
+    }
+
+    @MainActor
+    func testFailedConversionRunsValidatedSourceAlternative() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_FIXTURES"] else {
+            throw XCTSkip("Local generated PyTorch fixtures are required.")
+        }
+        let project = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let temp = FileManager.default.temporaryDirectory.appending(path: "FallbackTest-\(UUID())")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
+        let pythonDirectory = project.appending(path: "Python").path
+        let encoded = try JSONSerialization.data(withJSONObject: [pythonDirectory], options: .withoutEscapingSlashes)
+        let pythonList = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        let script = temp.appending(path: "worker_failure.py")
+        // The real worker and registry run unchanged except for a controlled
+        // exporter failure. The local source model remains available to validate.
+        let wrapper = """
+        import sys
+        sys.path.insert(0, \(pythonList)[0])
+        import worker
+        def fail(*args, **kwargs):
+            raise RuntimeError("fixture forced exporter failure")
+        worker.pipeline.bert_native.convert = fail
+        sys.exit(worker.main())
+        """
+        try wrapper.write(to: script, atomically: true, encoding: .utf8)
+        let workspace = try makeWorkspace(scriptOverride: script)
+        workspace.useFolder(URL(fileURLWithPath: path).appending(path: "bert"))
+        workspace.source.length = 8
+        workspace.source.exporter = "direct"
+        workspace.inspect()
+        await workspace.work?.value
+        XCTAssertNil(workspace.error, workspace.error ?? "")
+        workspace.convert()
+        await workspace.work?.value
+        XCTAssertNil(workspace.error, workspace.error ?? "")
+        let model = try XCTUnwrap(workspace.selectedModel)
+        XCTAssertEqual(model.status, "alternative")
+        XCTAssertFalse(model.validated)
+        XCTAssertTrue(model.hasSource)
+        XCTAssertTrue(model.components.isEmpty)
+        let data = try Data(contentsOf: model.folder.appending(path: "conversion-record.json"))
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(record["manifestStatus"] as? String, "alternative")
+        XCTAssertEqual(record["outcome"] as? String, "failed")
+        let fallback = try XCTUnwrap(record["fallback"] as? [String: Any])
+        XCTAssertEqual(fallback["status"] as? String, "alternative")
+        XCTAssertTrue((fallback["diagnostic"] as? String)?.contains("fixture forced exporter failure") == true)
+        let attempts = try XCTUnwrap(record["attempts"] as? [[String: Any]])
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(attempts.first?["strategyId"] as? String, "bert-direct")
+        let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: URL(fileURLWithPath: path).appending(path: "expected.json")))
+        let example = try XCTUnwrap(examples.first { $0.family == "bert" })
+        workspace.text = example.prompt
+        workspace.predict()
+        await workspace.work?.value
+        XCTAssertNil(workspace.error, workspace.error ?? "")
+        let report = try XCTUnwrap(workspace.report)
+        if case .classification(let results) = report.output {
+            XCTAssertEqual(results.first?.label, example.label)
+            XCTAssertEqual(try XCTUnwrap(results.first).probability, try XCTUnwrap(example.score), accuracy: 1e-5)
+        } else {
+            XCTFail("Expected source classification")
+        }
     }
 
     private struct Example: Decodable {
@@ -88,6 +154,30 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertNil(workspace.error, workspace.error ?? "")
             let model = try XCTUnwrap(workspace.selectedModel)
             XCTAssertEqual(model.details.family, item.family)
+            // The app import must publish the same registry outcome and recipe
+            // as the manifest it subsequently executes.
+            let recordData = try Data(contentsOf: model.folder.appending(path: "conversion-record.json"))
+            let record = try XCTUnwrap(JSONSerialization.jsonObject(with: recordData) as? [String: Any])
+            let attempts = try XCTUnwrap(record["attempts"] as? [[String: Any]])
+            XCTAssertFalse(attempts.isEmpty)
+            let signatures = try attempts.map { try XCTUnwrap($0["signature"] as? String) }
+            XCTAssertEqual(Set(signatures).count, signatures.count, "Identical plans must not be retried")
+            XCTAssertTrue(signatures.allSatisfy { $0.hasPrefix("cps1:") })
+            XCTAssertEqual(record["planSignature"] as? String, signatures.last)
+            XCTAssertEqual(record["strategyId"] as? String, attempts.last?["strategyId"] as? String)
+            XCTAssertEqual(record["manifestStatus"] as? String, model.status)
+            XCTAssertEqual(record["outcome"] as? String, "full")
+            XCTAssertEqual(record["validationStatus"] as? String, "validated")
+            XCTAssertTrue(model.validated)
+            let graphURL = model.folder.appending(path: "graph.json")
+            if FileManager.default.fileExists(atPath: graphURL.path) {
+                let graph = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: graphURL)) as? [String: Any])
+                let fingerprint = try XCTUnwrap(graph["fingerprint"] as? String)
+                XCTAssertTrue(fingerprint.hasPrefix("cgf1:"))
+                XCTAssertEqual(record["graphFingerprint"] as? String, fingerprint)
+            } else {
+                XCTAssertTrue(record["graphFingerprint"] is NSNull)
+            }
             let benchmark = try XCTUnwrap(workspace.performance.benchmark)
             XCTAssertTrue(benchmark.results.contains { $0.policy == .cpuOnly }, "\(benchmark.failures)")
             if model.validated && benchmark.recommended != nil { XCTAssertNotNil(workspace.recommendation) }

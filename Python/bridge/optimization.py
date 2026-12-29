@@ -9,6 +9,21 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from .quantization import legacy_optimization_profile
+
+
+def precision_profile_for(precision, base_compute_precision="float16"):
+    """Canonical ``PrecisionProfile`` for a legacy precision label.
+
+    Additive Agent 07 bridge (see ``bridge.quantization``): this maps the
+    ``int8``/``int4``/``mixed`` labels ``optimize`` accepts onto the
+    canonical schema so candidate records can reference it.  It does not
+    change ``optimize`` execution below; in particular the legacy
+    ``mixed`` path's positional first/last-constant exclusions are not
+    named sensitive-layer overrides and are not claimed as such here.
+    """
+    return legacy_optimization_profile(precision, base_compute_precision=base_compute_precision)
+
 
 def optimize(request, progress):
     precision = request.get("precision")

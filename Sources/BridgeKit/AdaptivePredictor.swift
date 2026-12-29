@@ -34,7 +34,10 @@ public struct AdaptivePredictor: Codable, Sendable {
         guard Self.valid(features) else { return nil }
         var successful: [(weight: Double, value: Double)] = []
         var failureWeight = 0.0
-        for (index, sample) in samples.enumerated() {
+        // A comparison adds one row per policy. Other policies in the
+        // same comparison must not age this choice multiple times.
+        var age = 0
+        for sample in samples.reversed() {
             guard sample.choice == choice, sample.features.count == features.count,
                   Self.valid(sample.features) else { continue }
             let distances = zip(features, sample.features).map { pow($0.0 - $0.1, 2) }
@@ -42,7 +45,8 @@ public struct AdaptivePredictor: Codable, Sendable {
             // A categorical one-hot change must remain significant even with
             // many other dimensions; the maximum catches that difference.
             let distance = meanDistance + (distances.max() ?? 0)
-            let recency = pow(0.98, Double(samples.count - 1 - index))
+            let recency = pow(0.98, Double(age))
+            age += 1
             let weight = recency * exp(-4 * distance)
             if sample.succeeded, sample.milliseconds.isFinite, sample.milliseconds > 0 {
                 successful.append((weight, sample.milliseconds))

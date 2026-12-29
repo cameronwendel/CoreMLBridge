@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "0.1",
+  "version": "0.0.0-example",
+  "commit": "ba09952d4b6604fcad6c42687cb288ed437138a8",
+  "buildType": "adhoc",
+  "checksums": [
+    {
+      "path": "dist/CoreMLBridge.app",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "bytes": 0
+    }
+  ],
+  "provenance": {
+    "repository": "https://github.com/cameronwendel/CoreMLBridge.git",
+    "ref": "feature/12-distribution",
+    "workflow": "scripts/build-app.sh (manual local build; no CI release job publishes artifacts)"
+  },
+  "minimumMacOS": "14.0",
+  "signing": {
+    "developerID": false,
+    "notarized": false,
+    "identity": "-"
+  },
+  "extensions": {
+    "example": true,
+    "note": "ILLUSTRATIVE ONLY (Agent 12 slice at ba09952). The version and checksum above are placeholders (all-zero digest, zero bytes) and must be recomputed for a real candidate. buildType is adhoc: this is the local codesign --sign - build from scripts/build-app.sh, NOT a Developer ID build and NOT notarized."
+  }
+}

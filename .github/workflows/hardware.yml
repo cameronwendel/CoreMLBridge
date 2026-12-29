@@ -1,0 +1,149 @@
+# Hardware checks — MANUAL DISPATCH ONLY.
+#
+# This workflow is deliberately not attached to any automatic trigger:
+# it never runs for, and therefore can never block, a pull request.
+# Dispatch it from the Actions tab only when a human wants runner-local
+# hardware evidence.
+#
+# Honesty limits (read before trusting any result):
+# - A GitHub-hosted macOS runner is NOT the owner's Mac. Its chip, OS,
+#   and Neural Engine (if any) say nothing about owner hardware, and a
+#   requested compute policy or a generated compute plan is at most
+#   "Planned" evidence — never Verified physical execution.
+# - Physical ANE attribution needs an Instruments attach on the
+#   owner's Mac (ANE-VERIFICATION.md). This file does not automate that.
+# - Nothing here downloads model artifacts and nothing uses credentials.
+#   The ane-probe mode only consumes a validated package plus NPZ
+#   inputs/expected files that a human has already placed on the runner
+#   (for example a self-hosted runner); without them it reports BLOCKED.
+#   On a GitHub-hosted runner there is normally no such input, so use
+#   report-only mode and treat ANE verification as BLOCKED pending a
+#   local owner-Mac run.
+
+name: Hardware (manual only, does not block PRs)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "report-only prints the runner environment and reports ANE verification as BLOCKED; ane-probe needs runner-local fixture paths"
+        required: true
+        default: report-only
+        type: choice
+        options:
+          - report-only
+          - ane-probe
+      mlpackage_path:
+        description: "Runner-local validated package directory (ane-probe mode only; never downloaded by this workflow)"
+        required: false
+        default: ""
+        type: string
+      inputs_path:
+        description: "Runner-local NPZ inputs file (ane-probe mode only)"
+        required: false
+        default: ""
+        type: string
+      expected_path:
+        description: "Runner-local NPZ expected-outputs file (ane-probe mode only)"
+        required: false
+        default: ""
+        type: string
+      revision:
+        description: "Exact checkpoint revision or local identifier for the record (ane-probe mode only)"
+        required: false
+        default: ""
+        type: string
+      component:
+        description: "Validated component name for the record (ane-probe mode only)"
+        required: false
+        default: ""
+        type: string
+      acknowledge_runner_not_owner_hardware:
+        description: "I understand a hosted runner is not the owner's Mac and cannot verify owner Neural Engine execution"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  HF_HUB_OFFLINE: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  hardware-report:
+    name: Manual hardware report / ane-probe (runner-local fixtures only)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Require the runner-identity acknowledgement
+        env:
+          ACKNOWLEDGE_RUNNER_NOT_OWNER_HARDWARE: ${{ inputs.acknowledge_runner_not_owner_hardware }}
+        run: |
+          if [ "$ACKNOWLEDGE_RUNNER_NOT_OWNER_HARDWARE" != "true" ]; then
+            echo "::error::BLOCKED: acknowledgement input is false. Dispatch again only after confirming a hosted runner is not the owner's Mac."
+            exit 1
+          fi
+          echo "Manual hardware workflow: runner-local evidence only. ANE execution is not inferred from a requested policy or a compute plan."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Record runner environment (evidence label only)
+        run: |
+          uname -a
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          swift --version
+          xcrun --show-sdk-version || true
+      - name: Install uv if missing (ane-probe mode; command from scripts/setup.sh)
+        if: inputs.mode == 'ane-probe'
+        run: command -v uv >/dev/null 2>&1 || brew install uv
+      - name: Full documented setup (ane-probe mode; PyPI dependencies only)
+        if: inputs.mode == 'ane-probe'
+        run: ./scripts/setup.sh
+      - name: Report-only mode (ANE verification stays BLOCKED)
+        if: inputs.mode == 'report-only'
+        run: |
+          echo "::warning::Report-only dispatch succeeded as a report; ANE verification is BLOCKED here."
+          echo "No package was run and no Instruments attach was attempted on this runner."
+          echo "For physical ANE evidence, follow ANE-VERIFICATION.md on the owner's Mac."
+      - name: ane-probe on runner-local fixtures (downloads nothing)
+        if: inputs.mode == 'ane-probe'
+        env:
+          MLPACKAGE_PATH: ${{ inputs.mlpackage_path }}
+          INPUTS_PATH: ${{ inputs.inputs_path }}
+          EXPECTED_PATH: ${{ inputs.expected_path }}
+          REVISION: ${{ inputs.revision }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          if [ -z "$MLPACKAGE_PATH" ] || [ ! -d "$MLPACKAGE_PATH" ]; then
+            echo "::error::BLOCKED: mlpackage_path is empty or absent on this runner. This workflow never downloads one; supply a runner-local validated package or use report-only mode."
+            exit 1
+          fi
+          if [ -z "$INPUTS_PATH" ] || [ ! -f "$INPUTS_PATH" ]; then
+            echo "::error::BLOCKED: inputs_path is empty or absent on this runner."
+            exit 1
+          fi
+          if [ -z "$EXPECTED_PATH" ] || [ ! -f "$EXPECTED_PATH" ]; then
+            echo "::error::BLOCKED: expected_path is empty or absent on this runner."
+            exit 1
+          fi
+          if [ -z "$REVISION" ] || [ -z "$COMPONENT" ]; then
+            echo "::error::BLOCKED: revision and component inputs are required for an attributable record."
+            exit 1
+          fi
+          .venv/bin/python scripts/ane-probe.py \
+            --package "$MLPACKAGE_PATH" \
+            --inputs "$INPUTS_PATH" \
+            --expected "$EXPECTED_PATH" \
+            --record hardware-record.json \
+            --revision "$REVISION" \
+            --component "$COMPONENT" \
+            --policy cpu-ane --wait 0
+      - name: Upload only the JSON evidence record (never packages or inputs)
+        if: always() && inputs.mode == 'ane-probe'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hardware-record
+          path: hardware-record.json
+          if-no-files-found: ignore

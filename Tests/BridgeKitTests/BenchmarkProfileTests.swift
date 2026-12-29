@@ -2,6 +2,14 @@ import XCTest
 @testable import BridgeKit
 
 final class BenchmarkProfileTests: XCTestCase {
+    func testMissingReferenceCannotEstablishMismatch() {
+        for validated in [false, true] {
+            let result = BenchmarkResult.assessment(repeats: 3, required: 3, consistent: true,
+                                                    referenceValidated: validated, matches: false)
+            XCTAssertEqual(result, validated ? "Differs from reference" : "Provisional: reference not validated against source")
+        }
+    }
+
     func testExpiredComparisonNeverRanksLateOutput() async throws {
         let start = ContinuousClock.now
         do {

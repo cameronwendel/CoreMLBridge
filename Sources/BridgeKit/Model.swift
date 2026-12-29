@@ -52,6 +52,35 @@ public struct ModelDetails: Decodable, Sendable {
     }
 }
 
+/// A model folder that contains `bridge.json` but fails strict `LocalModel`
+/// decoding. Surfaced by `LocalModel.scanLibrary(in:)` instead of being
+/// silently dropped, per INTERFACES.md R4: the message names the schema
+/// constraint that failed (e.g. null `family`/`task`, missing
+/// `labels`/`eosIDs`) and the record is listed for diagnostics only — it is
+/// never presented as a runnable model.
+public struct LibraryDiagnostic: Identifiable, Sendable, Equatable {
+    public let folder: URL
+    public let message: String
+    public var id: URL { folder }
+
+    public init(folder: URL, message: String) {
+        self.folder = folder
+        self.message = message
+    }
+}
+
+/// Result of scanning a library directory: strictly decodable records plus
+/// diagnostics for undecodable `bridge.json` folders.
+public struct LibraryScan: Sendable {
+    public let models: [LocalModel]
+    public let diagnostics: [LibraryDiagnostic]
+
+    public init(models: [LocalModel], diagnostics: [LibraryDiagnostic]) {
+        self.models = models
+        self.diagnostics = diagnostics
+    }
+}
+
 public struct LocalModel: Identifiable, Sendable {
     public let folder: URL
     public let details: ModelDetails
@@ -122,15 +151,117 @@ public struct LocalModel: Identifiable, Sendable {
         }
     }
 
+    /// Compatibility wrapper returning only strictly decodable records.
+    /// Prefer `scanLibrary(in:)`, which also surfaces undecodable
+    /// `bridge.json` folders as diagnostics instead of dropping them.
     public static func library(in directory: URL) throws -> [LocalModel] {
+        try scanLibrary(in: directory).models
+    }
+
+    /// Scan a library directory newest-first (same order as `library(in:)`).
+    /// Folders containing `bridge.json` that fail strict decoding — e.g. a
+    /// blocked record with null `family`/`task` or missing
+    /// `labels`/`eosIDs`, which fail `Manifest`/`ModelDetails` decode before
+    /// the blocked early-return in `init(folder:)` can apply — are returned
+    /// as `LibraryDiagnostic`s naming the failed schema constraint.
+    /// Non-record folders and plain files are ignored.
+    public static func scanLibrary(in directory: URL) throws -> LibraryScan {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: directory.path) { return [] }
+        if !fm.fileExists(atPath: directory.path) {
+            return LibraryScan(models: [], diagnostics: [])
+        }
         let urls = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey],
                                               options: .skipsHiddenFiles)
-        return urls.sorted {
+        let sorted = urls.sorted {
             let a = try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate
             let b = try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate
             return (a ?? .distantPast) > (b ?? .distantPast)
-        }.compactMap { try? LocalModel(folder: $0) }
+        }
+        var models: [LocalModel] = []
+        var diagnostics: [LibraryDiagnostic] = []
+        for url in sorted {
+            do {
+                models.append(try LocalModel(folder: url))
+            } catch {
+                let bridge = url.appendingPathComponent("bridge.json")
+                guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                      fm.fileExists(atPath: bridge.path) else { continue }
+                diagnostics.append(LibraryDiagnostic(folder: url,
+                                                     message: unreadableMessage(folder: url, error: error)))
+            }
+        }
+        return LibraryScan(models: models, diagnostics: diagnostics)
+    }
+
+    /// Name the schema constraint(s) an undecodable record violates, based on
+    /// a lenient read of `bridge.json`. Falls back to the strict error when
+    /// every required field is present (e.g. missing tokenizer/components,
+    /// which strict `init` rejects after decoding).
+    private static func unreadableMessage(folder: URL, error: Error) -> String {
+        var problems: [String] = []
+        let bridge = folder.appendingPathComponent("bridge.json")
+        if let data = try? Data(contentsOf: bridge),
+           let object = try? JSONSerialization.jsonObject(with: data),
+           let raw = object as? [String: Any] {
+            func isMissing(_ key: String) -> Bool { raw[key] == nil || raw[key] is NSNull }
+            func number(_ key: String) -> Int? { (raw[key] as? NSNumber)?.intValue }
+            if !(number("schema").map { [1, 2].contains($0) } ?? false) {
+                problems.append("schema must be 1 or 2")
+            }
+            for key in ["repository", "revision", "family", "format"] where isMissing(key) || !(raw[key] is String) {
+                problems.append("\(key) must be a non-null string")
+            }
+            let tasks = Set(ModelTask.allCases.map(\.rawValue))
+            if isMissing("task") || !((raw["task"] as? String).map(tasks.contains) ?? false) {
+                problems.append("task must be a non-null known task (\(tasks.sorted().joined(separator: ", ")))")
+            }
+            for key in ["length", "vocabSize", "padID"] where number(key) == nil {
+                problems.append("\(key) must be a non-null integer")
+            }
+            if isMissing("labels") || !(raw["labels"] is [Any]) {
+                problems.append("labels must be an array of strings (required by schema-1/2 Manifest)")
+            }
+            if isMissing("eosIDs") || !(raw["eosIDs"] is [Any]) {
+                problems.append("eosIDs must be an array of integers (required by schema-1/2 Manifest)")
+            }
+            if !isMissing("status"),
+               let value = raw["status"] as? String,
+               !["full", "legacy", "hybrid", "alternative", "blocked"].contains(value) {
+                problems.append("status \"\(value)\" is not recognized (expected full, legacy, hybrid, alternative, or blocked)")
+            }
+        } else {
+            problems.append("bridge.json is not a JSON object")
+        }
+        let detail = problems.isEmpty ? error.localizedDescription : problems.joined(separator: "; ")
+        let suffix = problems.isEmpty ? "" : " Original error: \(error.localizedDescription)"
+        return "Blocked record — bridge.json does not satisfy the model schema: \(detail). "
+            + "Listed for diagnostics; it cannot run.\(suffix)"
+    }
+}
+
+extension LocalModel {
+    /// Blocked records stay listed (explicit `status == "blocked"` returns
+    /// early in `init(folder:)`, before tokenizer/component checks) but are
+    /// never runnable, benchmarkable, or exportable as a Core ML conversion.
+    public var isBlocked: Bool { status == "blocked" }
+
+    /// Strict `init` already enforces the runnable invariants for every
+    /// non-blocked status (readable tokenizer, present components, retained
+    /// source for `alternative`), so `blocked` is the sole refused status.
+    /// `alternative` is runnable only through its retained source runtime;
+    /// running it never counts as a Core ML conversion.
+    public var isRunnable: Bool { !isBlocked }
+
+    /// Human-readable status, distinct for every published status so the
+    /// library surface never merges full / hybrid / alternative / blocked.
+    public var statusLabel: String {
+        switch status {
+        case "full": return "Full Core ML"
+        case "legacy": return "Legacy Core ML"
+        case "hybrid": return "Hybrid · partial Core ML"
+        case "alternative": return "Alternative only · not a Core ML conversion"
+        case "blocked": return "Blocked · not runnable"
+        default: return status
+        }
     }
 }

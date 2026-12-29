@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docs/agents/release-manifest.schema.json",
+  "title": "CoreMLBridge ReleaseManifest",
+  "description": "ReleaseManifest v0.1 per docs/INTERFACES.md (Agent 12 owns the contract; Hermes ratifies changes). Additive/optional evolution only within a major version; bump schemaVersion for breaking changes. Build types are distinct and must never be conflated: unsigned, adhoc, notarized.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "version",
+    "commit",
+    "buildType",
+    "checksums",
+    "provenance",
+    "minimumMacOS"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "0.1",
+      "description": "ReleaseManifest schema version."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+      "description": "Semantic version of the release candidate. Placeholder spellings such as 0.0.0-example are only valid in documents whose extensions.example is true."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Full 40-hex git commit the artifact was built from."
+    },
+    "buildType": {
+      "type": "string",
+      "enum": ["unsigned", "adhoc", "notarized"],
+      "description": "adhoc means locally ad-hoc signed (codesign --sign -) exactly as scripts/build-app.sh does today. notarized requires a Developer ID signature plus accepted notarization; never claim it for an ad hoc build."
+    },
+    "checksums": {
+      "type": "array",
+      "minItems": 1,
+      "description": "SHA-256 checksums of release artifacts (for example the .app bundle archive). Entries must never reference model weights or downloaded checkpoints.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "bytes"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repository-relative artifact path; no absolute or home-relative paths."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical repository identifier the artifact was built from."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref (branch or tag) at build time, if recorded."
+        },
+        "builder": {
+          "type": "string",
+          "description": "Builder identity, for example a local owner Mac label or a CI run identifier. Hosted-runner identities must not be presented as owner hardware."
+        },
+        "workflow": {
+          "type": "string",
+          "description": "Workflow file or manual-build command that produced the artifact, if any."
+        },
+        "builtAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC build timestamp (RFC 3339), if recorded."
+        }
+      }
+    },
+    "minimumMacOS": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$",
+      "description": "Minimum supported macOS version, matching Package.swift platforms (.macOS(.v14) at v0.1)."
+    },
+    "signing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["developerID", "notarized"],
+      "properties": {
+        "developerID": {
+          "type": "boolean",
+          "description": "True only for a Developer ID signature. Must be false for buildType adhoc and unsigned."
+        },
+        "notarized": {
+          "type": "boolean",
+          "description": "True only after accepted notarization. Must be false for buildType adhoc and unsigned."
+        },
+        "identity": {
+          "type": "string",
+          "description": "Signing identity label, for example \"-\" for ad hoc local signing."
+        }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "description": "Additive proposal space for v0.1 consumers. The boolean example flag marks illustrative documents whose values must be recomputed before any real release claim."
+    }
+  }
+}

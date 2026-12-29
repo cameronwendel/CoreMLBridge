@@ -16,6 +16,57 @@ extension ComputePolicy {
     }
 }
 
+/// Next-run SELECTION label. This describes the routing recommendation
+/// for a future run, never the engine that last executed:
+/// `Workspace.predict` recomputes its choice at run time and may fall
+/// back to the source runtime on failure, so a selection can differ
+/// from what actually ran. A nil choice together with Workspace's
+/// "Model unavailable" routing reason (`activeModel == nil`) must not
+/// be phrased as if it named an engine.
+func nextRunSelectionLabel(choice: EngineChoice?, routingReason: String) -> String {
+    if let choice {
+        if routingReason == "Model unavailable" {
+            return "Next-run selection · \(choice.title) · routing reason unavailable"
+        }
+        return "Next-run selection · \(choice.title) · \(routingReason)"
+    }
+    if routingReason == "Model unavailable" {
+        return "Next-run selection · No engine selected · routing reason unavailable"
+    }
+    return "Next-run selection · No engine selected · \(routingReason)"
+}
+
+/// Last-EXECUTED label from a finished run only — never from the
+/// next-run recommendation. `lastChoice`/`lastSucceeded` are the
+/// observation Workspace recorded for that run (`lastTiming`, built
+/// from the choice actually attempted after any source fallback,
+/// paired with the finished run's policy, so an internal CPU retry
+/// shows its final policy). It is used only when it succeeded and its
+/// policy matches this report. `RunReport` alone carries no engine:
+/// its worker branch (`predictions == 0`) serves source, hybrid, and
+/// other tasks alike, so without a matching recorded choice only the
+/// executed policy is claimed. `predictions > 0` can only come from
+/// the native Core ML branch.
+func lastExecutedLabel(predictions: Int, policy: ComputePolicy,
+                       lastChoice: EngineChoice?, lastSucceeded: Bool) -> String {
+    if let lastChoice, lastSucceeded, lastChoice.policy == policy {
+        return "Last executed · \(lastChoice.title)"
+    }
+    if predictions > 0 {
+        return "Last executed · Core ML · \(policy.title)"
+    }
+    return "Last executed policy · \(policy.title) · executed engine not recorded in run report"
+}
+
+/// Warning for a Core ML package that has not passed validation, for
+/// both the `full` and `legacy` statuses. Other statuses return nil
+/// and keep their own distinct lines in the view; the wording reuses
+/// `LocalModel.statusLabel` rather than inventing a parallel label.
+func unvalidatedPackageWarning(status: String, statusLabel: String, validated: Bool) -> String? {
+    guard (status == "full" || status == "legacy"), !validated else { return nil }
+    return "\(statusLabel) package, but it has not passed validation against the source runtime."
+}
+
 struct InferenceView: View {
     @Bindable var workspace: Workspace
     let model: LocalModel
@@ -43,10 +94,23 @@ struct InferenceView: View {
 
         Text(model.validated ? "Saved package passed limited CPU source checks" : "No validated Core ML conversion")
             .font(.callout).foregroundStyle(.secondary)
-        if let diagnostic = model.diagnostic {
+        Label(model.statusLabel, systemImage: model.statusSymbol)
+            .font(.callout).foregroundStyle(model.statusTint)
+        if model.isBlocked {
+            Text("Blocked records stay in the library for diagnostics and cannot run, benchmark, or export as Core ML.\(model.diagnostic.map { " \($0)" } ?? "")")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        } else if model.status == "alternative" {
+            Text("Alternative runtime only. Running the retained source is not a Core ML conversion.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+        if let diagnostic = model.diagnostic, !model.isBlocked {
             Label(diagnostic, systemImage: model.validated ? "info.circle" : "exclamationmark.triangle").foregroundStyle(.secondary).textSelection(.enabled)
         }
         if model.status == "hybrid" { Text("Partial Core ML conversion; additional local computation is required.").foregroundStyle(.secondary) }
+        if let warning = unvalidatedPackageWarning(status: model.status, statusLabel: model.statusLabel, validated: model.validated) {
+            Label(warning, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
         if model.status == "blocked" || model.status == "alternative" || !model.hasSource {
             Button("Retry import") { workspace.retryImport() }.disabled(workspace.busy)
         }
@@ -76,22 +140,28 @@ struct InferenceView: View {
                     .fixedSize()
             }
             if !Self.hardware.isEmpty {
-                Label("Available to Core ML    \(Self.hardware)", systemImage: "cpu")
+                Label("Available to Core ML (availability only; not necessarily used by the next run)    \(Self.hardware)", systemImage: "cpu")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !model.isBlocked {
+                Text(nextRunSelectionLabel(choice: workspace.recommendation, routingReason: workspace.routingReason))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
         .disabled(workspace.busy)
 
         ActionRow(workspace: workspace, title: "Run inference", icon: "play.fill",
-                  enabled: model.status != "blocked" && (!details.task.requiresMedia || workspace.media != nil) && (details.task.requiresMedia && details.task != .imageText || !workspace.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+                  enabled: model.isRunnable && (!details.task.requiresMedia || workspace.media != nil) && (details.task.requiresMedia && details.task != .imageText || !workspace.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
                   action: workspace.predict)
         if !workspace.partialText.isEmpty && workspace.report == nil {
             VStack(alignment: .leading) { Text("Output").font(.title2.bold()); Text(workspace.partialText).textSelection(.enabled) }
         }
         if let report = workspace.report {
-            ResultView(report: report)
+            ResultView(report: report,
+                       lastExecutedChoice: workspace.lastTiming?.choice,
+                       lastExecutedSucceeded: workspace.lastTiming?.succeeded ?? false)
         }
-        PerformanceView(workspace: workspace, model: model).disabled(workspace.busy || model.status == "blocked")
+        PerformanceView(workspace: workspace, model: model).disabled(workspace.busy || model.isBlocked)
     }
 
     private func chooseMedia() {
@@ -118,6 +188,11 @@ struct InferenceView: View {
 
 struct ResultView: View {
     let report: RunReport
+    /// The choice Workspace recorded for the last finished run (its
+    /// `lastTiming` observation). Used only when that run succeeded and
+    /// its policy matches this report; see `lastExecutedLabel`.
+    var lastExecutedChoice: EngineChoice? = nil
+    var lastExecutedSucceeded: Bool = false
     @State private var showVector = false
 
     var body: some View {
@@ -164,9 +239,11 @@ struct ResultView: View {
             Divider()
             VStack(alignment: .leading, spacing: 5) {
                 let ms = report.elapsedMilliseconds.formatted(.number.precision(.fractionLength(2)))
-                Text(report.predictions == 0 ? "\(ms) ms in worker   ·   \(report.policy.title)" : "\(ms) ms in Core ML   ·   \(report.inputTokens) input tokens   ·   \(report.policy.title)")
+                Text(lastExecutedLabel(predictions: report.predictions, policy: report.policy,
+                                       lastChoice: lastExecutedChoice, lastSucceeded: lastExecutedSucceeded))
                     .fontWeight(.medium)
-                Text(report.plan).foregroundStyle(.secondary)
+                Text(report.predictions == 0 ? "\(ms) ms in worker" : "\(ms) ms in Core ML   ·   \(report.inputTokens) input tokens")
+                Text(plannedPlanLabel(report.plan)).foregroundStyle(.secondary)
                 if let fallback = report.fallback {
                     Label(fallback, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

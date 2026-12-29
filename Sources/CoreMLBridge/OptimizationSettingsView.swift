@@ -23,6 +23,10 @@ struct OptimizationSettingsView: View {
                 Stepper("End: \(time(settings.endMinute))", value: $settings.endMinute, in: 0...1439, step: 15)
                 Text("Overnight windows use the selected start day. Equal times mean all day.")
                     .font(.caption).foregroundStyle(.secondary)
+                if settings.weekdays.isEmpty {
+                    Text("No days selected: the schedule never matches, so background optimization will not start on schedule.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             }
         }
     }

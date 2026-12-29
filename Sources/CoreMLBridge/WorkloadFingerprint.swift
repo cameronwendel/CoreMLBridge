@@ -14,7 +14,16 @@ struct WorkloadFingerprint {
     let key: String
     let features: [Double]
 
-    init(model: LocalModel, textBytes: Int, paired: Bool, tokenLimit: Int, media: URL?, precision: String) {
+    // Inference.swift constructs [1, sequence] and text_source.py wraps
+    // one token list. Paired embeddings make two sequential calls.
+    static func requestBatch(for task: ModelTask) -> Int? {
+        switch task {
+        case .generation, .embedding, .classification: return 1
+        default: return nil
+        }
+    }
+
+    init(model: LocalModel, textBytes: Int, paired: Bool, tokenLimit: Int, media: URL?, precision: String, batchSize: Int? = nil) {
         let tasks: [ModelTask] = [.embedding, .classification, .generation, .imageClassification,
                                   .audioClassification, .speechRecognition, .imageText]
         let family = model.details.family.lowercased()
@@ -34,6 +43,7 @@ struct WorkloadFingerprint {
             return Double(exponent) / Double(maxExponent)
         }
         func positive(_ value: Int) -> UInt64 { UInt64(max(0, value)) }
+        let batch = positive(batchSize ?? 0)
         let info = ProcessInfo.processInfo
         let power = IOPSCopyPowerSourcesInfo()?.takeRetainedValue()
         let powerSource = power.flatMap { IOPSGetProvidingPowerSourceType($0)?.takeUnretainedValue() as String? }
@@ -55,7 +65,7 @@ struct WorkloadFingerprint {
                logBucket(positive(model.components.count), maxExponent: 8),
                logBucket(positive(textBytes), maxExponent: 24), paired ? 1 : 0,
                logBucket(positive(tokenLimit), maxExponent: 20), media == nil ? 0 : 1,
-               0, 0, // Batch is not exposed by LocalModel; zero means unknown, not one.
+               batch == 0 ? 0 : 1, logBucket(batch, maxExponent: 16),
                logBucket(positive(info.activeProcessorCount), maxExponent: 10),
                logBucket(info.physicalMemory, maxExponent: 48),
                knownPower ? 1 : 0, powerSource == (kIOPSACPowerValue as String) ? 1 : 0,

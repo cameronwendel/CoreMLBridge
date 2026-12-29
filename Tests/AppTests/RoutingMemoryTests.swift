@@ -58,6 +58,51 @@ final class RoutingMemoryTests: XCTestCase {
         XCTAssertNil(RoutingMemory.load(defaults, environment: "b").fixture.estimate(features: [0.4], choice: cpu))
     }
 
+    func testLearningDistinguishesFailedValidationFromProvisionalResults() throws {
+        func unqualified(_ quality: String) throws -> BenchmarkReport {
+            let json = """
+            {"results":[{"engine":"coreml","policy":"all","coldMilliseconds":1,
+              "warmMilliseconds":[1],"medianMilliseconds":1,"plan":"",
+              "quality":"\(quality)","qualified":false,"outputItems":1}],
+              "failures":[],"workload":"embedding","createdAt":0}
+            """
+            return try JSONDecoder().decode(BenchmarkReport.self, from: Data(json.utf8))
+        }
+
+        var baseline = RoutingMemory(environment: "a")
+        for _ in 0..<8 { baseline.learn(try report(), features: [0.4]) }
+        let original = try XCTUnwrap(baseline.fixture.estimate(features: [0.4], choice: all))
+        for quality in ["Failed repeatability", "Differs from reference"] {
+            var memory = baseline
+            memory.learn(try unqualified(quality), features: [0.4])
+            let estimate = try XCTUnwrap(memory.fixture.estimate(features: [0.4], choice: all))
+            XCTAssertLessThan(estimate.confidence, original.confidence)
+            XCTAssertEqual(estimate.milliseconds, original.milliseconds, accuracy: 0.0001)
+            XCTAssertEqual(estimate.samples, original.samples)
+        }
+        for quality in ["Provisional: only 1 of 3 repeats completed", "Provisional: reference not validated against source", "unknown"] {
+            var memory = baseline
+            memory.learn(try unqualified(quality), features: [0.4])
+            let estimate = try XCTUnwrap(memory.fixture.estimate(features: [0.4], choice: all))
+            XCTAssertEqual(estimate.confidence, original.confidence, accuracy: 0.0001)
+        }
+        var invalid = baseline
+        invalid.learn(try unqualified("Differs from reference"), features: [.nan])
+        XCTAssertEqual(try XCTUnwrap(invalid.fixture.estimate(features: [0.4], choice: all)).confidence,
+                       original.confidence, accuracy: 0.0001)
+    }
+
+    func testWeakThirdPolicyCannotVetoAConfidentComparison() {
+        var memory = RoutingMemory(environment: "a")
+        let ane = EngineChoice(engine: "coreml", policy: .cpuAndNeuralEngine)
+        let cpu = EngineChoice(engine: "coreml", policy: .cpuOnly)
+        for _ in 0..<12 { memory.fixture.record(features: [1], choice: ane, milliseconds: 3, succeeded: true) }
+        XCTAssertNil(memory.initialChallenger(features: [1]))
+        for _ in 0..<12 { memory.fixture.record(features: [1], choice: cpu, milliseconds: 6, succeeded: true) }
+        for _ in 0..<100 { memory.fixture.record(features: [1], choice: all, milliseconds: 0, succeeded: false) }
+        XCTAssertEqual(memory.initialChallenger(features: [1]), ane)
+    }
+
     func testColdStartRequiresConfidenceAcrossPolicies() {
         var memory = RoutingMemory(environment: "a")
         XCTAssertNil(memory.initialChallenger(features: [1]))
