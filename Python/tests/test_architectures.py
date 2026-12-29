@@ -1,0 +1,95 @@
+"""Offline exports using small genuine Transformers architecture modules."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+import coremltools as ct
+from transformers import (MambaConfig, MambaForCausalLM, JambaConfig, JambaForCausalLM,
+                          Qwen2MoeConfig, Qwen2MoeForCausalLM)
+from bridge import architectures
+
+
+def models():
+    common = dict(vocab_size=16, hidden_size=8, num_hidden_layers=2,
+                  pad_token_id=0, bos_token_id=1, eos_token_id=2, use_cache=False)
+    return [
+        (MambaConfig(**common, state_size=4, conv_kernel=2, expand=1), MambaForCausalLM),
+        (JambaConfig(**common, intermediate_size=16, num_attention_heads=2,
+                     num_key_value_heads=2, num_experts=2, num_experts_per_tok=1,
+                     attn_layer_period=2, attn_layer_offset=1, expert_layer_period=2,
+                     expert_layer_offset=1, mamba_d_state=4, mamba_d_conv=2,
+                     mamba_expand=1, use_mamba_kernels=False), JambaForCausalLM),
+        (Qwen2MoeConfig(**common, intermediate_size=16, num_attention_heads=2,
+                        num_key_value_heads=2, num_experts=2, num_experts_per_tok=1,
+                        moe_intermediate_size=8, shared_expert_intermediate_size=8), Qwen2MoeForCausalLM),
+    ]
+
+
+def _tiny(family, folder):
+    """Write deterministic, data-only Transformers fixtures for integration tests."""
+    from tokenizers import Tokenizer, models as token_models, pre_tokenizers
+    config, cls = next((config, cls) for config, cls in models() if config.model_type == family)
+    torch.manual_seed(17)
+    model = cls(config).eval()
+    folder = Path(folder)
+    model.save_pretrained(folder, safe_serialization=True)
+    tokenizer = Tokenizer(token_models.WordLevel({f"word{i}": i for i in range(config.vocab_size)}))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.save(str(folder / "tokenizer.json"))
+    return model
+
+
+class ArchitectureTests(unittest.TestCase):
+    def test_real_model_exports_and_coreml_parity(self):
+        for config, cls in models():
+            with self.subTest(family=config.model_type), tempfile.TemporaryDirectory() as tmp:
+                torch.manual_seed(17)
+                source = cls(config).eval()
+                snapshot = Path(tmp) / "source"
+                source.save_pretrained(snapshot, safe_serialization=True)
+                target = Path(tmp) / "out"
+                architectures.convert(snapshot, target, "generation", 4, lambda _: None, precision="float32")
+                compiled = ct.models.MLModel(str(target / "Model.mlpackage"), compute_units=ct.ComputeUnit.CPU_ONLY)
+                for prefix in ([1], [1, 4, 3], [2, 5, 7, 8]):
+                    ids = np.zeros((1, 4), dtype=np.int32)
+                    mask = np.zeros((1, 4), dtype=np.int32)
+                    ids[0, :len(prefix)] = prefix
+                    mask[0, :len(prefix)] = 1
+                    with torch.no_grad():
+                        expected = source(input_ids=torch.tensor([prefix]), use_cache=False,
+                                          return_dict=True).logits[:, -1].numpy()
+                    actual = compiled.predict({"input_ids": ids, "attention_mask": mask})["logits"]
+                    np.testing.assert_allclose(actual, expected, rtol=2e-3, atol=2e-3)
+                    self.assertEqual(actual.argmax(), expected.argmax())
+
+    def test_inspection_routes_and_fallback(self):
+        from bridge import source
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp) / "model"
+            _tiny("jamba", snapshot)
+            request = {"source": str(snapshot), "local": True, "length": 4}
+            metadata, _, _ = source.inspect(request)
+            self.assertEqual(metadata["task"], "generation")
+            self.assertEqual(metadata["format"], "mlprogram")
+            path = snapshot / "config.json"
+            raw = json.loads(path.read_text())
+            raw["num_experts"] = 16
+            path.write_text(json.dumps(raw))
+            metadata, _, _ = source.inspect(request)
+            self.assertEqual(metadata["format"], "source-only")
+            raw["auto_map"] = {"AutoModelForCausalLM": "evil.Model"}
+            path.write_text(json.dumps(raw))
+            with self.assertRaisesRegex(ValueError, "custom code"):
+                source.inspect(request)
+
+    def test_dense_expert_limit_is_explicit(self):
+        with self.assertRaisesRegex(ValueError, "Dense expert export exceeds"):
+            architectures.validate_config({"model_type": "jamba", "num_experts": 16,
+                                           "num_hidden_layers": 2}, "generation", 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

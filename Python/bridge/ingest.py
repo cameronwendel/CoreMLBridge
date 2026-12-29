@@ -55,7 +55,7 @@ _INDEX = "model.safetensors.index.json"
 # Mirrors bridge.source._SHARD: existing top-level .safetensors names only.
 _SHARD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*\.safetensors\Z")
 # Mirrors bridge.decoders.SUPPORTED_MODELS without importing converter code.
-_GENERATION_FAMILIES = ("gpt2", "llama", "qwen2", "qwen3", "granite", "mistral")
+_GENERATION_FAMILIES = ("gpt2", "llama", "qwen2", "qwen3", "granite", "mistral", "mamba", "jamba", "qwen2_moe")
 _TASKS = ("embedding", "classification", "generation", "imageClassification",
           "audioClassification", "speechRecognition", "imageText")
 _MEDIA_TASKS = ("imageClassification", "audioClassification", "speechRecognition", "imageText")

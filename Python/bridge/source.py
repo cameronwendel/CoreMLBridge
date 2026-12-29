@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import bert_native, decoder_native, encoders, decoders
+from . import architectures as architecture_adapter, bert_native, decoder_native, encoders, decoders
 
 _WEIGHTS = "model.safetensors"
 _INDEX = "model.safetensors.index.json"
@@ -130,7 +130,7 @@ def inspect(request):
             task = "imageText"
         elif any(str(a).endswith("ForSequenceClassification") for a in architectures):
             task = "classification"
-        elif family in decoders.SUPPORTED_MODELS or any(
+        elif family in decoders.SUPPORTED_MODELS or family in architecture_adapter.SUPPORTED_MODELS or any(
             str(a).endswith(("ForCausalLM", "LMHeadModel")) for a in architectures
         ):
             task = "generation"
@@ -149,14 +149,15 @@ def inspect(request):
         return ({"repository": source.name, "revision": source.revision, "task": task,
                  "family": family, "length": length, "weightBytes": size,
                  "format": "mlprogram", "padID": 0, "vocabSize": 0}, source, names + weights)
-    adapter = decoders if task == "generation" else encoders
+    adapter = (architecture_adapter if family in architecture_adapter.SUPPORTED_MODELS else decoders) if task == "generation" else encoders
     source_only = False
     try:
         adapter.validate_config(raw, task, length)
     except ValueError as exc:
         # These are exporter limitations, not proof the trusted local source cannot run.
         limitations = ("full causal attention", "unsupported rotary position scaling",
-                       "attention window", "nonstandard attention scaling")
+                       "attention window", "nonstandard attention scaling",
+                       "Dense expert export exceeds its supported size limit")
         if task != "generation" or not any(reason in str(exc) for reason in limitations):
             raise
         from .registry import implementation
