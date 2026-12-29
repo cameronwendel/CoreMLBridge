@@ -27,9 +27,21 @@ def handle(request):
     op = request["op"]
     if op == "inspect":
         progress("Reading model details")
-        return pipeline.inspect(request)[0]
+        metadata, _, files = pipeline.inspect(request)
+        return {**metadata, "files": files}
     if op == "convert":
         return pipeline.convert(request, progress)
+    if op == "run":
+        folder = Path(request["folder"])
+        manifest = json.loads((folder / "bridge.json").read_text())
+        if manifest.get("task") in ("embedding", "classification", "generation"):
+            from bridge.text_source import run
+        else:
+            from bridge.modalities import run
+        return run(request)
+    if op == "optimize":
+        from bridge.optimization import optimize
+        return optimize(request, progress)
     if op == "encode":
         return pipeline.encode(Path(request["folder"]), request["text"])
     if op == "decode":

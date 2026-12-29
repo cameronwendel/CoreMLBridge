@@ -1,0 +1,46 @@
+import XCTest
+@testable import BridgeKit
+
+final class BenchmarkProfileTests: XCTestCase {
+    func testExpiredComparisonNeverRanksLateOutput() async throws {
+        let start = ContinuousClock.now
+        do {
+            _ = try await OperationDeadline.before(start.advanced(by: .milliseconds(25))) {
+                // Simulate an operation which cannot release immediately.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                        continuation.resume(returning: 17)
+                    }
+                }
+            }
+            XCTFail("Accepted a late sample")
+        } catch let error as BridgeError {
+            XCTAssertTrue(error.message.contains("timed out"))
+        }
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(800))
+    }
+
+    func testBalancedRespectsVisibleStartAndLock() {
+        let slow = EngineChoice(engine: "coreml", policy: .all)
+        let quick = EngineChoice(engine: "coreml", policy: .cpuOnly)
+        let samples = [
+            PerformanceObservation(choice: slow, workload: "chat", completionMilliseconds: 6000,
+                                   firstVisibleMilliseconds: 1250, qualified: true),
+            PerformanceObservation(choice: quick, workload: "chat", completionMilliseconds: 10000,
+                                   firstVisibleMilliseconds: 250, qualified: true)
+        ]
+        let profile = PerformanceProfile(observations: samples)
+        XCTAssertEqual(PerformanceSelection.recommend(profile: profile, workload: "chat"), quick)
+        XCTAssertEqual(PerformanceSelection.recommend(profile: profile, workload: "chat", goal: .fastestCompletion), slow)
+        XCTAssertEqual(PerformanceSelection.recommend(profile: PerformanceProfile(observations: samples, manualLock: slow), workload: "chat"), slow)
+    }
+
+    func testMissingVisibleTimingAndUnqualifiedDataDoNotWin() {
+        let choice = EngineChoice(engine: "coreml", policy: .all)
+        let missing = PerformanceObservation(choice: choice, workload: "chat", completionMilliseconds: 10, qualified: true)
+        let bad = PerformanceObservation(choice: choice, workload: "other", completionMilliseconds: 10, firstVisibleMilliseconds: 5, qualified: false)
+        let profile = PerformanceProfile(observations: [missing, bad])
+        XCTAssertNil(PerformanceSelection.recommend(profile: profile, workload: "chat"))
+        XCTAssertNil(PerformanceSelection.recommend(profile: profile, workload: "other", goal: .fastestCompletion))
+    }
+}

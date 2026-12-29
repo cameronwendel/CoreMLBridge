@@ -2,6 +2,7 @@ import AppKit
 import BridgeKit
 import CoreML
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension ComputePolicy {
     var title: String {
@@ -36,11 +37,28 @@ struct InferenceView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(details.displayName).font(.largeTitle.bold()).lineLimit(2).truncationMode(.middle)
                 .help(details.repository)
-            Label("\(details.task.title)   ·   \(details.length) tokens   ·   \(details.formatName)",
+            Label([details.task.title, details.task.requiresMedia ? nil : "\(details.length) tokens", details.formatName].compactMap { $0 }.joined(separator: "   ·   "),
                   systemImage: details.task.symbol).foregroundStyle(.secondary)
         }
 
+        Text(model.validated ? "Saved package passed limited CPU source checks" : "No validated Core ML conversion")
+            .font(.callout).foregroundStyle(.secondary)
+        if let diagnostic = model.diagnostic {
+            Label(diagnostic, systemImage: model.validated ? "info.circle" : "exclamationmark.triangle").foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        if model.status == "hybrid" { Text("Partial Core ML conversion; additional local computation is required.").foregroundStyle(.secondary) }
+        if model.status == "blocked" || model.status == "alternative" || !model.hasSource {
+            Button("Retry import") { workspace.retryImport() }.disabled(workspace.busy)
+        }
         VStack(alignment: .leading, spacing: 14) {
+            if details.task.requiresMedia {
+                HStack {
+                    Button(details.task.isAudio ? "Choose audio…" : "Choose image…") { chooseMedia() }
+                    Text(workspace.media?.lastPathComponent ?? "No file selected").foregroundStyle(.secondary)
+                    if workspace.media != nil { Button("Remove") { workspace.media = nil }.buttonStyle(.link) }
+                }
+            }
+            if !details.task.requiresMedia || details.task == .imageText {
             HStack {
                 Text(details.task == .generation ? "Prompt" : "Input text").font(.headline)
                 Spacer()
@@ -52,21 +70,10 @@ struct InferenceView: View {
                 TextField("Optional second text for cosine similarity", text: $workspace.comparison, axis: .vertical)
                     .lineLimit(2...6).textFieldStyle(.roundedBorder).controlSize(.large)
             }
-            HStack {
-                Picker("Compute", selection: $workspace.policy) {
-                    ForEach(ComputePolicy.allCases, id: \.self) { choice in Text(choice.title).tag(choice) }
-                }
-                .fixedSize()
-                .help("Core ML chooses where each operation runs within the allowed devices.")
-                Spacer()
-                if details.task == .generation {
-                    Stepper("Max new tokens  \(workspace.tokenLimit)", value: $workspace.tokenLimit, in: 1...512)
-                        .fixedSize()
-                }
             }
-            if workspace.policy == .requireANEPlan {
-                Text("Requires at least one planned Neural Engine operation. CPU-only retries are disabled.")
-                    .font(.callout).foregroundStyle(.secondary)
+            if details.task.generates && details.family != "clip" {
+                Stepper("Max new tokens  \(workspace.tokenLimit)", value: $workspace.tokenLimit, in: 1...512)
+                    .fixedSize()
             }
             if !Self.hardware.isEmpty {
                 Label("Available to Core ML    \(Self.hardware)", systemImage: "cpu")
@@ -76,15 +83,28 @@ struct InferenceView: View {
         .disabled(workspace.busy)
 
         ActionRow(workspace: workspace, title: "Run inference", icon: "play.fill",
-                  enabled: !workspace.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  enabled: model.status != "blocked" && (!details.task.requiresMedia || workspace.media != nil) && (details.task.requiresMedia && details.task != .imageText || !workspace.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
                   action: workspace.predict)
+        if !workspace.partialText.isEmpty && workspace.report == nil {
+            VStack(alignment: .leading) { Text("Output").font(.title2.bold()); Text(workspace.partialText).textSelection(.enabled) }
+        }
         if let report = workspace.report {
             ResultView(report: report)
         }
+        PerformanceView(workspace: workspace, model: model).disabled(workspace.busy || model.status == "blocked")
+    }
+
+    private func chooseMedia() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = model.details.task.isAudio ? [.audio] : [.image]
+        if panel.runModal() == .OK { workspace.media = panel.url }
     }
 
     private func fillExample() {
         switch model.details.task {
+        case .imageClassification, .audioClassification, .speechRecognition: workspace.text = ""
+        case .imageText: workspace.text = "Describe the image."
         case .embedding:
             workspace.text = "The dog chased a ball."
             workspace.comparison = "A puppy ran after a toy."
@@ -139,12 +159,12 @@ struct ResultView: View {
                 if scores.count > 10 { Text("Showing 10 of \(scores.count) labels. Copy output for all scores.") }
             case .generation(let text, let count, let stop):
                 Text(text.isEmpty ? "No text generated." : text).textSelection(.enabled)
-                Text("\(count) new tokens · \(stop)").foregroundStyle(.secondary)
+                if count > 0 { Text("\(count) new tokens · \(stop)").foregroundStyle(.secondary) }
             }
             Divider()
             VStack(alignment: .leading, spacing: 5) {
                 let ms = report.elapsedMilliseconds.formatted(.number.precision(.fractionLength(2)))
-                Text("\(ms) ms in Core ML   ·   \(report.inputTokens) input tokens   ·   \(report.policy.title)")
+                Text(report.predictions == 0 ? "\(ms) ms in worker   ·   \(report.policy.title)" : "\(ms) ms in Core ML   ·   \(report.inputTokens) input tokens   ·   \(report.policy.title)")
                     .fontWeight(.medium)
                 Text(report.plan).foregroundStyle(.secondary)
                 if let fallback = report.fallback {

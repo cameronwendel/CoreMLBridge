@@ -1,4 +1,19 @@
+import Darwin
 import Foundation
+
+public struct MediaPrediction: Decodable, Sendable {
+    public let text: String
+    public let elapsedMilliseconds: Double
+    public let plan: String
+    public let outputTokens: Int
+    public let vector: [Float]?
+    public let logits: [Float]?
+}
+
+public struct OptimizationResult: Decodable, Sendable {
+    public let path: String
+    public let quality: String
+}
 
 public struct ModelSource: Encodable, Equatable, Sendable {
     public var source: String
@@ -7,6 +22,7 @@ public struct ModelSource: Encodable, Equatable, Sendable {
     public var authenticated: Bool
     public var task: String
     public var exporter = "auto"
+    public var approvedFiles: [String]? = nil
     public var length: Int
 
     public init(source: String, local: Bool = false, revision: String = "main",
@@ -46,14 +62,33 @@ public struct Worker: Sendable {
 
     func encode(_ text: String, model: LocalModel) async throws -> [Int32] {
         struct Tokens: Decodable { let ids: [Int32] }
-        let reply: Tokens = try await request(Job(op: "encode", folder: model.folder.path, text: text))
+        let reply: Tokens = try await OperationDeadline.before(.now.advanced(by: .seconds(30)),
+            message: "Tokenizer did not finish within 30 seconds.") {
+            try await request(Job(op: "encode", folder: model.folder.path, text: text))
+        }
         return reply.ids
     }
 
     func decode(_ ids: [Int32], model: LocalModel) async throws -> String {
         struct Text: Decodable { let text: String }
-        let reply: Text = try await request(Job(op: "decode", folder: model.folder.path, ids: ids))
+        let reply: Text = try await OperationDeadline.before(.now.advanced(by: .seconds(30)),
+            message: "Token decoding did not finish within 30 seconds.") {
+            try await request(Job(op: "decode", folder: model.folder.path, ids: ids))
+        }
         return reply.text
+    }
+
+    public func run(model: LocalModel, text: String, media: URL?, limit: Int,
+                    policy: ComputePolicy, engine: String,
+                    progress: @escaping ProgressUpdate) async throws -> MediaPrediction {
+        try await request(Job(op: "run", folder: model.folder.path, text: text, media: media?.path,
+                              limit: limit, policy: policy.rawValue, engine: engine), progress: progress)
+    }
+
+    public func optimize(model: LocalModel, library: URL, precision: String,
+                         progress: @escaping ProgressUpdate) async throws -> OptimizationResult {
+        try await request(Job(op: "optimize", library: library.path, folder: model.folder.path,
+                              precision: precision), progress: progress)
     }
 
     private struct Job: Encodable {
@@ -63,8 +98,13 @@ public struct Worker: Sendable {
         var folder: String?
         var text: String?
         var ids: [Int32]?
+        var media: String?
+        var limit: Int?
+        var policy: String?
+        var engine: String?
+        var precision: String?
 
-        private enum CodingKeys: String, CodingKey { case op, library, folder, text, ids }
+        private enum CodingKeys: String, CodingKey { case op, library, folder, text, ids, media, limit, policy, engine, precision }
 
         func encode(to encoder: Encoder) throws {
             try source?.encode(to: encoder)
@@ -74,6 +114,11 @@ public struct Worker: Sendable {
             try values.encodeIfPresent(folder, forKey: .folder)
             try values.encodeIfPresent(text, forKey: .text)
             try values.encodeIfPresent(ids, forKey: .ids)
+            try values.encodeIfPresent(media, forKey: .media)
+            try values.encodeIfPresent(limit, forKey: .limit)
+            try values.encodeIfPresent(policy, forKey: .policy)
+            try values.encodeIfPresent(engine, forKey: .engine)
+            try values.encodeIfPresent(precision, forKey: .precision)
         }
     }
 
@@ -92,6 +137,12 @@ public struct Worker: Sendable {
         }
         let process = Process()
         process.executableURL = interpreter
+        if job.source?.local != false {
+            var env = ProcessInfo.processInfo.environment
+            env["HF_HUB_OFFLINE"] = "1"
+            env["TRANSFORMERS_OFFLINE"] = "1"
+            process.environment = env
+        }
         process.arguments = ["-I", "-B", script.path]
         process.currentDirectoryURL = script.deletingLastPathComponent()
         let input = Pipe(), output = Pipe()
@@ -117,10 +168,10 @@ public struct Worker: Sendable {
                 try Task.checkCancellation()
                 try input.fileHandleForWriting.write(contentsOf: data)
                 try input.fileHandleForWriting.close()
-                for try await line in output.fileHandleForReading.bytes.lines {
+                for try await line in Self.lines(from: output.fileHandleForReading) {
                     try Task.checkCancellation()
                     // Some native libraries also write notices directly to stdout.
-                    guard let event = try? decoder.decode(Event<T>.self, from: Data(line.utf8)) else { continue }
+                    guard let event = try? decoder.decode(Event<T>.self, from: line) else { continue }
                     if let message = event.progress { await progress(message) }
                     if let message = event.error { failure = message }
                     if let payload = event.result { result = payload }
@@ -142,6 +193,36 @@ public struct Worker: Sendable {
             return result
         } onCancel: {
             if process.isRunning { process.terminate() }
+        }
+    }
+
+    // Drain each worker pipe independently, including workers started while
+    // another task is being cancelled. Keep blocking reads off the Swift pool.
+    private static func lines(from handle: FileHandle) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { stream in
+            DispatchQueue.global(qos: .utility).async {
+                var pending = Data()
+                do {
+                    var buffer = [UInt8](repeating: 0, count: 16384)
+                    while true {
+                        let count = buffer.withUnsafeMutableBytes {
+                            Darwin.read(handle.fileDescriptor, $0.baseAddress, $0.count)
+                        }
+                        if count == 0 { break }
+                        if count < 0 {
+                            if errno == EINTR { continue }
+                            throw BridgeError("The converter output stream was interrupted.")
+                        }
+                        pending.append(contentsOf: buffer.prefix(count))
+                        while let end = pending.firstIndex(of: 10) {
+                            stream.yield(Data(pending[..<end]))
+                            pending.removeSubrange(...end)
+                        }
+                    }
+                    if !pending.isEmpty { stream.yield(pending) }
+                    stream.finish()
+                } catch { stream.finish(throwing: error) }
+            }
         }
     }
 

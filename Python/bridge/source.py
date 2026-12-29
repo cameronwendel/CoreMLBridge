@@ -118,7 +118,17 @@ def inspect(request):
     if not isinstance(architectures, list):
         raise ValueError("Expected a list of architectures in config.json.")
     if task == "auto":
-        if any(str(a).endswith("ForSequenceClassification") for a in architectures):
+        if family == "clip" or (isinstance(raw.get("vision_config"), dict) and isinstance(raw.get("text_config"), dict)):
+            task = "imageText"
+        elif any(str(a).endswith("ForImageClassification") for a in architectures):
+            task = "imageClassification"
+        elif any(str(a).endswith("ForAudioClassification") for a in architectures) or (family in ("wav2vec2", "hubert", "wavlm", "data2vec-audio") and any(str(a).endswith("ForSequenceClassification") for a in architectures)):
+            task = "audioClassification"
+        elif any(str(a).endswith(("ForConditionalGeneration", "ForSpeechSeq2Seq")) for a in architectures) and family == "whisper":
+            task = "speechRecognition"
+        elif any(str(a).endswith(("ForImageTextToText", "ForVision2Seq")) for a in architectures):
+            task = "imageText"
+        elif any(str(a).endswith("ForSequenceClassification") for a in architectures):
             task = "classification"
         elif family in decoders.SUPPORTED_MODELS or any(
             str(a).endswith(("ForCausalLM", "LMHeadModel")) for a in architectures
@@ -126,8 +136,32 @@ def inspect(request):
             task = "generation"
         else:
             task = "embedding"
+    modalities = ("imageClassification", "audioClassification", "speechRecognition", "imageText")
+    if task in modalities:
+        weights = source.weights()
+        # Only data files are staged; never execute repository-supplied code.
+        allowed = {"config.json", "preprocessor_config.json", "processor_config.json",
+                   "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+                   "generation_config.json", "vocab.json", "merges.txt", "vocab.txt",
+                   "added_tokens.json", "tokenizer.model", "normalizer.json"}
+        names = sorted(n for n in source.sizes if n in allowed)
+        size = sum(source.sizes[n] or 0 for n in weights)
+        return ({"repository": source.name, "revision": source.revision, "task": task,
+                 "family": family, "length": length, "weightBytes": size,
+                 "format": "mlprogram", "padID": 0, "vocabSize": 0}, source, names + weights)
     adapter = decoders if task == "generation" else encoders
-    adapter.validate_config(raw, task, length)
+    source_only = False
+    try:
+        adapter.validate_config(raw, task, length)
+    except ValueError as exc:
+        # These are exporter limitations, not proof the trusted local source cannot run.
+        limitations = ("full causal attention", "unsupported rotary position scaling",
+                       "attention window", "nonstandard attention scaling")
+        if task != "generation" or not any(reason in str(exc) for reason in limitations):
+            raise
+        from .registry import implementation
+        implementation(family, task)
+        source_only = True
     vocab = raw.get("vocab_size")
     if type(vocab) is not int or not 2 <= vocab < 2**31:
         raise ValueError("Expected a positive vocab_size in config.json.")
@@ -150,9 +184,13 @@ def inspect(request):
     direct = (weights == [_WEIGHTS] and native.supports_config(raw, task)
               and (size is None or size < 2**31))
     full = all(importlib.util.find_spec(dep) for dep in ("coremltools", "torch", "transformers"))
+    if source_only and exporter == "direct":
+        raise ValueError("The direct exporter cannot represent this model's attention configuration.")
     if exporter == "direct" and not direct:
         raise ValueError("This checkpoint needs ML Program export. Choose Automatic and install the full converter.")
-    if exporter != "direct" and full:
+    if source_only:
+        mode = "source-only"
+    elif exporter != "direct" and full:
         mode = "mlprogram"
     elif exporter != "mlprogram" and direct:
         mode = f"{family}-direct"

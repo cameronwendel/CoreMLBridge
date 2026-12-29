@@ -1,0 +1,153 @@
+"""Bounded English Whisper transcription with separate encoder and decoder packages."""
+from pathlib import Path
+import shutil
+import time
+import numpy as np
+from .component import export, reference
+
+
+def _stages(model, length):
+    import torch
+
+    class Encoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = model.model.encoder
+
+        def forward(self, input_features):
+            return self.encoder(input_features=input_features, return_dict=False)[0]
+
+    class Decoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.decoder = model.model.decoder
+            self.proj = model.proj_out
+            self.register_buffer("mask", torch.full((1, 1, length, length), -10000.0).triu(1))
+
+        def forward(self, input_ids, memory, select):
+            hidden = self.decoder(input_ids=input_ids, encoder_hidden_states=memory,
+                                  attention_mask=self.mask, use_cache=False, return_dict=False)[0]
+            return self.proj((hidden * select.unsqueeze(-1)).sum(dim=1))
+
+    return Encoder().eval(), Decoder().eval()
+
+
+def _step(ids, memory, length, pad):
+    if not 0 < len(ids) <= length:
+        raise ValueError("Whisper decoder context exceeded.")
+    select = np.zeros((1, length), dtype=np.float32)
+    select[0, len(ids) - 1] = 1
+    return dict(input_ids=np.array([ids + [pad] * (length - len(ids))], dtype=np.int32),
+                memory=memory, select=select)
+
+
+def _options(model, processor, limit):
+    config, generation = model.config, model.generation_config
+    prompt = [config.decoder_start_token_id]
+    if getattr(generation, "is_multilingual", False):
+        prompt += [i for _, i in processor.get_decoder_prompt_ids(language="en", task="transcribe",
+                                                                 no_timestamps=True)]
+    elif getattr(generation, "no_timestamps_token_id", None) is not None:
+        prompt.append(generation.no_timestamps_token_id)
+    length = min(limit, config.max_target_positions)
+    if length < len(prompt) + 3:
+        raise ValueError("Choose a longer context for Whisper.")
+    return dict(prompt=prompt, length=length, pad=config.pad_token_id, eos=config.eos_token_id,
+                suppress=generation.suppress_tokens or [], initialSuppress=generation.begin_suppress_tokens or [],
+                rate=processor.feature_extractor.sampling_rate, samples=processor.feature_extractor.n_samples)
+
+
+def _next(logits, settings, first):
+    scores = logits[0].copy()
+    if not np.isfinite(scores).all():
+        raise ValueError("Non-finite speech logits.")
+    banned = settings["suppress"] + (settings["initialSuppress"] if first else [])
+    scores[banned] = -np.inf
+    if not np.isfinite(scores).any():
+        raise ValueError("Whisper suppressed its entire vocabulary.")
+    return int(np.argmax(scores))
+
+
+def _features(processor, samples, rate):
+    return dict(input_features=processor.feature_extractor(samples, sampling_rate=rate,
+                       return_tensors="np").input_features.astype(np.float32))
+
+
+def prepare(folder, output, length, progress):
+    import torch
+    from .modalities import load
+    processor, model = load(folder, "speechRecognition")
+    settings = _options(model, processor, length)
+    frames = settings["samples"]
+    rate = settings["rate"]
+    inputs = [_features(processor, x, rate) for x in (np.zeros(frames, np.float32),
+              np.random.default_rng(54).normal(0, .01, frames).astype(np.float32))]
+    encoder, decoder = _stages(model, settings["length"])
+    progress("Converting Whisper audio encoder")
+    memories = export(encoder, inputs, output / "Model.mlpackage", "hidden_states")
+    try:
+        progress("Checking Whisper decoder prefixes and encoder handoff")
+        samples, expected = [], []
+        for sample, memory in zip(inputs, memories):
+            ids = list(settings["prompt"])
+            for step in range(3):
+                with torch.no_grad():
+                    scores = model(input_features=torch.from_numpy(sample["input_features"]),
+                                   decoder_input_ids=torch.tensor([ids]), use_cache=False).logits[:, -1].numpy()
+                samples.append(_step(ids, memory, settings["length"], settings["pad"]))
+                expected.append(scores)
+                ids.append(_next(scores, settings, step == 0))
+        results = export(decoder, samples, output / "Decoder.mlpackage", "logits")
+        for i, (actual, target) in enumerate(zip(results, expected)):
+            if not np.allclose(actual, target, atol=.05, rtol=.05) or (
+                _next(actual, settings, i % 3 == 0) != _next(target, settings, i % 3 == 0)):
+                raise ValueError("Whisper decoder changed a prediction after the encoder handoff.")
+    except Exception:
+        shutil.rmtree(output / "Model.mlpackage", ignore_errors=True)
+        shutil.rmtree(output / "Decoder.mlpackage", ignore_errors=True)
+        raise
+    return settings
+
+
+def run(request, manifest):
+    import coremltools as ct
+    from .modalities import load
+    import soundfile as sf
+    start = time.perf_counter()
+    folder = Path(request["folder"])
+    settings = manifest["whisper"]
+    processor, _ = load(folder / "source", "speechRecognition", processor_only=True)
+    audio, rate = sf.read(request["media"], dtype="float32")
+    if audio.ndim == 2:
+        audio = audio.mean(axis=1)
+    if rate != settings["rate"] or len(audio) > settings["samples"] or not len(audio):
+        raise ValueError(f"Choose a non-empty {settings['rate']} Hz clip up to {settings['samples']/settings['rate']:g} seconds.")
+    units = {"all": ct.ComputeUnit.ALL, "cpuOnly": ct.ComputeUnit.CPU_ONLY,
+             "cpuAndGPU": ct.ComputeUnit.CPU_AND_GPU, "cpuAndNeuralEngine": ct.ComputeUnit.CPU_AND_NE}
+    policy = request.get("policy", "all")
+    if policy not in units:
+        raise ValueError("Strict ANE plans are unavailable in this runtime.")
+    ids = list(settings["prompt"])
+    core = request["engine"] == "coreml"
+    if core:
+        if not manifest["validated"]:
+            raise ValueError("Unvalidated Whisper packages.")
+        encoder, decoder = [ct.models.MLModel(str(folder / name), compute_units=units[policy])
+                            for name in ("Model.mlpackage", "Decoder.mlpackage")]
+    else:
+        _, model = load(folder / "source", "speechRecognition")
+        encoder, decoder = _stages(model, settings["length"])
+    features = _features(processor, audio, rate)
+    memory = encoder.predict(features)["hidden_states"] if core else reference(encoder, features)
+    generated = []
+    for _ in range(min(request["limit"], settings["length"] - len(ids))):
+        inputs = _step(ids, memory, settings["length"], settings["pad"])
+        scores = decoder.predict(inputs)["logits"] if core else reference(decoder, inputs)
+        token = _next(scores, settings, not generated)
+        if token == settings["eos"]:
+            break
+        generated.append(token)
+        ids.append(token)
+    return dict(text=processor.tokenizer.decode(generated, skip_special_tokens=True), outputTokens=len(generated),
+                elapsedMilliseconds=(time.perf_counter()-start)*1000,
+                plan=("Core ML encoder and decoder, ANE unverified" if core else "PyTorch CPU") + " · greedy English transcription")

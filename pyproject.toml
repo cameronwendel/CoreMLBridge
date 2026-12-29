@@ -17,6 +17,8 @@ converter = [
     "coremltools==9.0",
     "torch==2.5.1",
     "transformers==4.57.3",
+    "Pillow>=10,<12",
+    "soundfile>=0.12,<1",
 ]
 
 [tool.uv]

@@ -142,20 +142,21 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
 
 
 def convert(
-    snapshot: Path, dest: Path, task: str, length: int, progress: Callable[[str], None]
+    snapshot: Path, dest: Path, task: str, length: int, progress: Callable[[str], None],
+    precision: str = "float16",
 ) -> dict:
     """Export one next-token prediction step. The native app owns the greedy loop."""
     import coremltools as ct
     import numpy as np
 
     traced, eos = _trace(snapshot, task, length, progress)
-    progress("Converting the decoder to a Core ML program with FP16 precision")
+    progress(f"Converting the decoder to a Core ML program with {precision.upper()} precision")
     model = ct.convert(
         traced,
         source="pytorch",
         convert_to="mlprogram",
         minimum_deployment_target=ct.target.macOS14,
-        compute_precision=ct.precision.FLOAT16,
+        compute_precision=ct.precision.FLOAT32 if precision == "float32" else ct.precision.FLOAT16,
         inputs=[
             ct.TensorType(name=name, shape=(1, length), dtype=np.int32)
             for name in ("input_ids", "attention_mask")

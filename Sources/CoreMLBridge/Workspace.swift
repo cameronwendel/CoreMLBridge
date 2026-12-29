@@ -42,6 +42,8 @@ final class Workspace {
         case inspect = "Checking model"
         case convert = "Converting model"
         case predict = "Running inference"
+        case benchmark = "Comparing engines"
+        case export = "Exporting validated packages"
     }
 
     @ObservationIgnored private let locations: Locations
@@ -56,6 +58,34 @@ final class Workspace {
     private(set) var error: String?
     private(set) var cancelling = false
     private(set) var work: Task<Void, Never>?
+    @ObservationIgnored private var profileKey: String?
+    @ObservationIgnored private var scheduler: OptimizationScheduler?
+    @ObservationIgnored private var background: Task<Void, Never>?
+    @ObservationIgnored private var runningNow = false
+    private(set) var backgroundStatus = "Waiting for a model."
+    private(set) var partialText = ""
+    private(set) var lastTiming: PerformanceObservation?
+    private var firstText: Double?
+    var media: URL? { didSet { report = nil } }
+    var performance = ModelPerformance() {
+        didSet {
+            if let key = profileKey, let data = try? JSONEncoder().encode(performance) {
+                defaults.set(data, forKey: key)
+            }
+        }
+    }
+    var optimizationSettings = OptimizationSettings() {
+        didSet {
+            defaults.set(try? JSONEncoder().encode(optimizationSettings), forKey: "optimization")
+            scheduler?.settings = optimizationSettings
+        }
+    }
+    var budgetGB = 4 {
+        didSet {
+            defaults.set(budgetGB, forKey: "experimentBudget")
+            stopBackground()
+        }
+    }
     var source = ModelSource(source: "sentence-transformers/all-MiniLM-L6-v2") {
         didSet {
             guard source != oldValue else { return }
@@ -81,6 +111,11 @@ final class Workspace {
         python = defaults.url(forKey: "python") ?? locations.python
         library = defaults.url(forKey: "library") ?? locations.models
         policy = defaults.string(forKey: "computePolicy").flatMap(ComputePolicy.init) ?? .requireANEPlan
+        if let data = defaults.data(forKey: "optimization"),
+           let settings = try? JSONDecoder().decode(OptimizationSettings.self, from: data) {
+            optimizationSettings = settings
+        }
+        budgetGB = max(1, defaults.object(forKey: "experimentBudget") as? Int ?? 4)
         refresh()
         if let newest = models.first { select(.model(newest.id)) }
     }
@@ -98,7 +133,16 @@ final class Workspace {
 
     func select(_ item: Selection) {
         guard !busy, item != selection else { return }
+        activate(item)
+    }
+
+    private func activate(_ item: Selection) {
+        stopBackground()
         selection = item
+        media = nil
+        lastTiming = nil
+        partialText = ""
+        loadProfile()
         text = ""
         comparison = ""
         report = nil
@@ -111,6 +155,7 @@ final class Workspace {
         do {
             models = try LocalModel.library(in: library)
             if selectedModel == nil { select(.convert) }
+            else { stopBackground(); loadProfile() }
         } catch {
             models = []
             select(.convert)
@@ -122,6 +167,8 @@ final class Workspace {
         guard !busy else { return }
         python = url ?? locations.python
         defaults.set(url, forKey: "python")
+        stopBackground()
+        loadProfile()
         preview = nil
         clearStatus()
     }
@@ -152,27 +199,322 @@ final class Workspace {
         guard let preview, preview.format != "needs-tools" else { return }
         var request = source
         // A branch or tag may have moved between inspection and conversion.
-        if !request.local { request.revision = preview.revision }
+        if !request.local {
+            guard preview.files?.isEmpty == false else { error = "Review the list of files before importing."; return }
+            request.revision = preview.revision
+        }
         request.task = preview.task.rawValue
-        request.exporter = preview.format == "mlprogram" ? "mlprogram" : "direct"
+        request.approvedFiles = preview.files
         perform(.convert) { progress in
             let model = try await self.worker.convert(request, library: self.library, progress: progress)
             self.models.insert(model, at: 0)
-            self.selection = .model(model.id)
-            self.text = ""
-            self.comparison = ""
+            self.activate(.model(model.id))
+            if !model.components.isEmpty {
+                try await self.measureInitial(model, progress: progress)
+            } else if model.hasSource {
+                self.record("Local source available. Repeated comparisons will run during idle time.")
+            }
         }
     }
 
-    func predict() {
-        guard let model = selectedModel else { return }
-        perform(.predict) { progress in
-            self.report = nil
-            self.report = try await self.pipeline.run(
-                model: model, text: self.text, comparison: self.comparison, limit: self.tokenLimit,
-                policy: self.policy, worker: self.worker, progress: progress
-            )
+    private func loadProfile() {
+        profileKey = selectedModel?.performanceKey
+        var state = ModelPerformance()
+        if let key = profileKey, let data = defaults.data(forKey: key),
+           let saved = try? JSONDecoder().decode(ModelPerformance.self, from: data) { state = saved }
+        let env = [ProcessInfo.processInfo.operatingSystemVersionString,
+                   String(ProcessInfo.processInfo.physicalMemory), python.path,
+                   Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "dev"] +
+            [python, locations.script, locations.script.deletingLastPathComponent().appending(path: "bridge"),
+             python.deletingLastPathComponent().deletingLastPathComponent().appending(path: "lib/python3.11/site-packages")]
+                .map { String((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0) }
+        let version = env.joined(separator: "|")
+        if version != state.environment {
+            state.clearTimings()
+            state.environment = version
         }
+        performance = state
+    }
+
+    var activeModel: LocalModel? {
+        guard let name = performance.selectedPrecision else { return selectedModel }
+        guard let url = performance.variants[name], let candidate = try? LocalModel(folder: url),
+              candidate.validated else { return nil }
+        return candidate
+    }
+
+    var automatic: Bool {
+        get { performance.profile.manualLock == nil }
+        set {
+            if newValue {
+                performance.profile.manualLock = nil
+                performance.selectedPrecision = nil
+            } else { setLock(recommendation ?? defaultChoice) }
+        }
+    }
+
+    private var defaultChoice: EngineChoice {
+        let sourceOnly = activeModel?.components.isEmpty == true
+        return EngineChoice(engine: sourceOnly ? "source" : "coreml", policy: sourceOnly || automatic ? .cpuOnly : policy)
+    }
+
+    func setLock(_ choice: EngineChoice) {
+        guard !busy else { return }
+        if choice.engine == "source" { performance.selectedPrecision = nil }
+        performance.profile.manualLock = choice
+        report = nil
+    }
+
+    func setPrecision(_ name: String?) {
+        guard !busy, name == nil || performance.variants[name!] != nil else { return }
+        performance.selectedPrecision = name
+        if automatic || performance.profile.manualLock?.engine == "source" {
+            setLock(EngineChoice(engine: "coreml", policy: .all))
+        }
+        report = nil
+    }
+
+    private var workload: String {
+        let bytes = text.utf8.count + comparison.utf8.count
+        let bucket = bytes < 128 ? "short" : bytes < 1024 ? "medium" : "long"
+        let limit = selectedModel?.details.task.generates == true ? tokenLimit : 1
+        return "\(performance.selectedPrecision ?? "original")/\(bucket)/\(limit)/\(!comparison.isEmpty)"
+    }
+
+    var currentBenchmark: BenchmarkReport? {
+        if let precision = performance.selectedPrecision { return performance.variantBenchmarks[precision] }
+        return performance.benchmark
+    }
+
+    var recommendation: EngineChoice? {
+        performance.choice(workload: workload, generation: selectedModel?.details.task.generates == true,
+                           report: currentBenchmark)
+    }
+
+    func resetMeasurements() {
+        guard !busy else { return }
+        stopBackground()
+        performance.clearTimings()
+        lastTiming = nil
+    }
+
+    func retryImport() {
+        guard let model = selectedModel else { return }
+        let details = model.details
+        select(.convert)
+        let local = model.folder.appending(path: "source")
+        if model.hasSource && FileManager.default.fileExists(atPath: local.appending(path: "config.json").path) {
+            source = ModelSource(source: local.path, local: true, task: details.task.rawValue, length: details.length)
+        } else {
+            source = ModelSource(source: details.repository, local: details.repository.hasPrefix("/"),
+                                 revision: details.revision, task: details.task.rawValue, length: details.length)
+        }
+        preview = nil
+    }
+
+    func export(to url: URL) {
+        guard let model = activeModel else { return }
+        perform(.export) { _ in
+            try await Task.detached(priority: .userInitiated) { try DeveloperExport.export(model: model, to: url) }.value
+            self.record("Exported to " + url.path)
+        }
+    }
+
+    private func benchmark(_ model: LocalModel, full: Bool, progress: @escaping ProgressUpdate) async throws -> BenchmarkReport {
+        let fixture = try BenchmarkInput.media(for: model)
+        defer { if let fixture { try? FileManager.default.removeItem(at: fixture) } }
+        let result = try await BenchmarkRunner().run(model: model, text: BenchmarkInput.text(for: model), media: fixture,
+            limit: min(model.details.length / 2, full ? 8 : 2), worker: worker, background: full, rotation: performance.rotation ?? 0, progress: progress)
+        try Task.checkCancellation()
+        return result
+    }
+
+    private func measureInitial(_ model: LocalModel, progress: @escaping ProgressUpdate) async throws {
+        let result = try await benchmark(model, full: false, progress: progress)
+        if let precision = performance.selectedPrecision { performance.variantBenchmarks[precision] = result }
+        else { performance.benchmark = result }
+        if result.recommended == nil { record("No validated winner. See the comparison details.") }
+    }
+
+    func quickBenchmark() {
+        guard let model = activeModel else { return }
+        perform(.benchmark) { progress in try await self.measureInitial(model, progress: progress) }
+    }
+
+    private func display(_ value: String, start: TimeInterval) {
+        guard !Task.isCancelled, !value.isEmpty else { return }
+        partialText = value
+        if firstText == nil { firstText = (ProcessInfo.processInfo.systemUptime - start) * 1000 }
+    }
+
+    func predict() {
+        guard let model = activeModel else { error = "Selected copy unavailable. Choose the original model."; return }
+        perform(.predict) { [self] progress in
+            let start = ProcessInfo.processInfo.systemUptime
+            self.report = nil
+            self.lastTiming = nil
+            self.firstText = nil
+            if self.automatic && self.currentBenchmark == nil && !model.components.isEmpty {
+                try await self.measureInitial(model, progress: progress)
+            }
+            let measured = self.recommendation
+            var choice = measured ?? self.defaultChoice
+            if measured == nil && !model.components.isEmpty && model.validated &&
+                self.currentBenchmark?.results.contains(where: { $0.choice == choice && $0.quality.hasPrefix("Provisional") }) != true {
+                guard model.hasSource else {
+                    throw BridgeError("No configuration qualified. Review failed tests or select a manual configuration.")
+                }
+                choice = EngineChoice(engine: "source", policy: .cpuOnly)
+            }
+            if measured == nil { self.record("Running without a validated comparison. No engine has been ranked.") }
+            let key = self.workload
+            let eligible = self.currentBenchmark?.results.contains { $0.choice == choice && $0.qualified } == true
+            do {
+                let result: RunReport
+                do {
+                    result = try await self.pipeline.run(model: model, text: self.text, comparison: self.comparison,
+                        limit: self.tokenLimit, policy: choice.policy, worker: self.worker, media: self.media,
+                        engine: choice.engine, allowFallback: self.automatic,
+                        onText: { [weak self] value in await self?.display(value, start: start) }, progress: progress)
+                } catch {
+                    try Task.checkCancellation()
+                    guard self.automatic, self.partialText.isEmpty, choice.engine == "coreml",
+                          let original = self.selectedModel, original.hasSource else { throw error }
+                    self.record("Core ML failed. Retrying with local PyTorch. " + error.localizedDescription)
+                    self.observe(choice, key: key, start: start, count: 0, success: false, eligible: false)
+                    choice = EngineChoice(engine: "source", policy: .cpuOnly)
+                    result = try await self.pipeline.run(model: original, text: self.text, comparison: self.comparison,
+                        limit: self.tokenLimit, policy: .cpuOnly, worker: self.worker, media: self.media,
+                        engine: "source", allowFallback: false, progress: progress)
+                }
+                try Task.checkCancellation()
+                self.report = result
+                let count: Int
+                if case .generation(_, let tokens, _) = result.output { count = max(1, tokens) } else { count = 1 }
+                let actual = EngineChoice(engine: choice.engine, policy: result.policy)
+                self.observe(actual, key: key, start: start, count: count, success: true,
+                             eligible: eligible && result.fallback == nil && choice == measured)
+            } catch {
+                if !Task.isCancelled { self.observe(choice, key: key, start: start, count: 0, success: false, eligible: false) }
+                throw error
+            }
+        }
+    }
+
+    private func observe(_ choice: EngineChoice, key: String, start: TimeInterval, count: Int, success: Bool, eligible: Bool) {
+        let value = PerformanceObservation(choice: choice, workload: key,
+            completionMilliseconds: (ProcessInfo.processInfo.systemUptime - start) * 1000,
+            firstVisibleMilliseconds: firstText, outputItems: count, succeeded: success, qualified: eligible)
+        lastTiming = value
+        performance.profile.observations = Array((performance.profile.observations + [value]).suffix(96))
+        let recent = performance.profile.observations.filter { $0.workload == key && $0.choice == choice }
+        if !success || recent.count == 1 || performance.hasSlowdown(recent) { performance.lastFull = nil }
+    }
+
+    func startScheduler() {
+        guard scheduler == nil else { return }
+        scheduler = OptimizationScheduler(settings: optimizationSettings,
+            isBusy: { [weak self] in self?.busy ?? true },
+            onChange: { [weak self] reason in self?.schedule(reason) })
+    }
+
+    func stopScheduler() {
+        scheduler?.stop()
+        scheduler = nil
+        stopBackground()
+    }
+
+    private func stopBackground() {
+        runningNow = false
+        scheduler?.manualSession = false
+        background?.cancel()
+    }
+
+    func optimizeNow() {
+        guard !busy, background == nil else { return }
+        startScheduler()
+        runningNow = true
+        scheduler?.manualSession = true
+        scheduler?.evaluate(optimizeNow: true)
+    }
+
+    private func schedule(_ reason: String?) {
+        if let reason {
+            stopBackground()
+            backgroundStatus = reason
+            return
+        }
+        guard !busy, background == nil, let model = selectedModel, model.status != "blocked" else { return }
+        if !runningNow, let date = performance.lastFull, Date().timeIntervalSince(date) < 86_400 { return }
+        background = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            defer {
+                self.background = nil
+                self.runningNow = false
+                self.scheduler?.manualSession = false
+            }
+            let progress: ProgressUpdate = { [weak self] message in
+                if !Task.isCancelled { await self?.updateStatus(message) }
+            }
+            do {
+                try Task.checkCancellation()
+                let result = try await self.benchmark(model, full: true, progress: progress)
+                self.performance.benchmark = result
+                if model.validated && model.hasSource && model.details.format == "mlprogram" &&
+                    [.classification, .embedding].contains(model.details.task) {
+                    try await self.comparePrecisions(model, progress: progress)
+                }
+                try Task.checkCancellation()
+                self.performance.lastFull = Date()
+                self.performance.rotation = ((self.performance.rotation ?? 0) + 1) % 20
+                self.backgroundStatus = "Comparison finished. Results are saved locally."
+            } catch {
+                if !Task.isCancelled {
+                    self.performance.lastFull = Date()
+                    self.backgroundStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func updateStatus(_ message: String) {
+        if !Task.isCancelled { backgroundStatus = message }
+    }
+
+    private func comparePrecisions(_ model: LocalModel, progress: @escaping ProgressUpdate) async throws {
+        let root = model.folder.appendingPathComponent(".experiments")
+        for precision in ["int8", "mixed", "int4"] {
+            try Task.checkCancellation()
+            do {
+                let candidate: LocalModel
+                if let url = performance.variants[precision] {
+                    candidate = try LocalModel(folder: url)
+                } else {
+                    if performance.attempted[precision] != nil && !runningNow { continue }
+                    let reserve = max(64_000_000, model.details.weightBytes ?? 0)
+                    let budget = Int64(budgetGB) * 1_000_000_000
+                    guard reserve <= budget / 2,
+                          try ExperimentStorage.reclaim(root: root, budgetBytes: budget, requiredBytes: reserve * 2,
+                              protected: Set(performance.variants.values)).sufficient else {
+                        throw BridgeError("Insufficient experimental space. Raise the budget and retry.")
+                    }
+                    let output = try await worker.optimize(model: model, library: root, precision: precision, progress: progress)
+                    try Task.checkCancellation()
+                    candidate = try LocalModel(folder: URL(fileURLWithPath: output.path))
+                    guard candidate.validated, candidate.details.format == precision else {
+                        throw BridgeError("Candidate did not pass its independent quality checks.")
+                    }
+                    performance.variants[precision] = candidate.folder
+                    performance.attempted[precision] = output.quality
+                }
+                guard candidate.validated else { throw BridgeError("Variant needs revalidation.") }
+                performance.variantBenchmarks[precision] = try await benchmark(candidate, full: true, progress: progress)
+            } catch {
+                try Task.checkCancellation()
+                performance.attempted[precision] = error.localizedDescription
+            }
+        }
+        if automatic { performance.selectPrecision() }
     }
 
     func cancel() {
@@ -193,14 +535,20 @@ final class Workspace {
     private func perform(_ action: Operation, body: @escaping (@escaping ProgressUpdate) async throws -> Void) {
         guard !busy else { return }
         clearStatus()
+        let pending = background
+        stopBackground()
         operation = action
         work = Task { [self] in
             defer {
                 operation = nil
                 cancelling = false
                 work = nil
+                partialText = ""
+                scheduler?.evaluate()
             }
             do {
+                try Task.checkCancellation()
+                await pending?.value
                 try Task.checkCancellation()
                 try await body { [weak self] message in await self?.record(message) }
             } catch {

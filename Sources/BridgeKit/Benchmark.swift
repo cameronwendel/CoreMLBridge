@@ -1,0 +1,156 @@
+import Foundation
+
+/// Timings cover the entire pipeline call, including preprocessing and decoding.
+/// They do not establish which processor executed a Core ML operation.
+public struct BenchmarkResult: Codable, Sendable {
+    public let engine: String
+    public let policy: ComputePolicy
+    public let coldMilliseconds: Double
+    public let warmMilliseconds: [Double]
+    public let medianMilliseconds: Double
+    public let plan: String
+    public let quality: String
+    public let qualified: Bool
+    /// First decoded prefix ready for UI delivery; not measured on screen.
+    public let firstReadyMilliseconds: Double?
+    public let outputItems: Int
+    public let firstVisibleMilliseconds: Double? // No UI is present during a benchmark.
+}
+
+public struct BenchmarkFailure: Codable, Sendable {
+    public let engine: String
+    public let policy: ComputePolicy
+    public let message: String
+}
+
+public struct BenchmarkReport: Codable, Sendable {
+    public let results: [BenchmarkResult]
+    public let failures: [BenchmarkFailure]
+    /// Provisional fastest qualifying result for this exact short workload.
+    public let recommended: BenchmarkResult?
+    public let workload: String
+    public let createdAt: Date
+}
+
+public actor BenchmarkRunner {
+    public init() {}
+
+    /// Runs sequentially with fallback disabled, so a failed policy cannot be
+    /// credited for a CPU retry. Call only when it is safe to use resources.
+    public func run(model: LocalModel, text: String, media: URL? = nil, limit: Int = 8,
+                    worker: Worker, background: Bool = false,
+                    rotation: Int = 0,
+                    progress: @escaping ProgressUpdate = { _ in }) async throws -> BenchmarkReport {
+        let policies: [ComputePolicy] = [.cpuOnly, .cpuAndGPU, .cpuAndNeuralEngine, .all]
+        var candidates = model.components.isEmpty ? [] : policies.map { ("coreml", $0) }
+        if model.hasSource { candidates.append(("source", .cpuOnly)) }
+        if background && !candidates.isEmpty {
+            let offset = ((rotation % candidates.count) + candidates.count) % candidates.count
+            candidates = Array(candidates[offset...]) + Array(candidates[..<offset])
+        }
+        var results: [BenchmarkResult] = []
+        var failures: [BenchmarkFailure] = []
+        var reference: TextOutput?
+        var referenceValidated = false
+        var firstSuccess: ContinuousClock.Instant?
+        for (name, policy) in candidates {
+            try Task.checkCancellation()
+            // Each source invocation starts a new worker and reloads weights.
+            // Defer it when a validated Core ML comparison already exists.
+            if !background && name == "source" && results.contains(where: { $0.engine == "coreml" && $0.qualified }) {
+                await progress("Source comparison queued for idle time")
+                continue
+            }
+            if !background, let firstSuccess, firstSuccess.duration(to: .now) > .seconds(10) {
+                break
+            }
+            await progress("Testing \(name) · \(policy.rawValue)")
+            let pipeline = TextPipeline()
+            do {
+                func timed() async throws -> (RunReport, Double, Double?) {
+                    let deadline = background ? nil : firstSuccess?.advanced(by: .seconds(10))
+                    return try await OperationDeadline.before(deadline) {
+                        let start = ContinuousClock.now
+                        let ready = ReadyTime()
+                        let report = try await pipeline.run(model: model, text: text, limit: limit,
+                            policy: policy, worker: worker, media: media, engine: name,
+                            allowFallback: false, onText: { _ in await ready.mark() })
+                        let d = start.duration(to: .now).components
+                        let first = await ready.value()
+                        let readyMilliseconds = first.map { instant in
+                            let duration = start.duration(to: instant).components
+                            return Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
+                        }
+                        return (report, Double(d.seconds) * 1000 + Double(d.attoseconds) / 1e15, readyMilliseconds)
+                    }
+                }
+                let (cold, coldTime, firstReady) = try await timed()
+                if firstSuccess == nil { firstSuccess = .now }
+                if reference == nil {
+                    reference = cold.output
+                    referenceValidated = model.validated
+                }
+                var times: [Double] = []
+                var consistent = true
+                for _ in 0..<(background ? 5 : 3) {
+                    try Task.checkCancellation()
+                    // Do not launch another slow load after the budget is used.
+                    // An in-flight model call can still exceed this limit.
+                    if !background && (coldTime >= 10_000 || firstSuccess!.duration(to: .now) >= .seconds(10)) { break }
+                    let (run, milliseconds, _) = try await timed()
+                    times.append(milliseconds)
+                    consistent = consistent && Self.sameOutput(cold.output, run.output)
+                }
+                let matches = reference.map { Self.sameOutput($0, cold.output) } ?? false
+                let requiredRuns = background ? 5 : 3
+                let qualified = times.count == requiredRuns && consistent && matches && referenceValidated
+                let quality = times.count < requiredRuns ? "Provisional: only \(times.count) of \(requiredRuns) repeats completed" : !consistent ? "Failed repeatability" : !matches ? "Differs from reference" :
+                    (referenceValidated ? "Matches validated reference" : "Provisional: reference not validated against source")
+                let sorted = times.sorted()
+                let outputItems: Int
+                if case .generation(_, let tokens, _) = cold.output { outputItems = tokens }
+                else { outputItems = 1 }
+                results.append(BenchmarkResult(engine: name, policy: policy,
+                    coldMilliseconds: coldTime, warmMilliseconds: times,
+                    medianMilliseconds: sorted.isEmpty ? coldTime : sorted[sorted.count / 2], plan: cold.plan,
+                    quality: quality, qualified: qualified, firstReadyMilliseconds: firstReady,
+                    outputItems: outputItems, firstVisibleMilliseconds: nil))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failures.append(BenchmarkFailure(engine: name, policy: policy, message: error.localizedDescription))
+            }
+        }
+        let winner = results.filter(\.qualified)
+            .min { $0.medianMilliseconds < $1.medianMilliseconds }
+        let method = model.details.task.requiresMedia ? "media worker reloads each run" : "Core ML repeated session, source reloads each run"
+        return BenchmarkReport(results: results, failures: failures, recommended: winner,
+                               workload: "\(model.details.task.rawValue), limit \(limit) · \(method)",
+                               createdAt: Date())
+    }
+
+    private static func sameOutput(_ a: TextOutput, _ b: TextOutput) -> Bool {
+        switch (a, b) {
+        case let (.generation(x, n, _), .generation(y, m, _)):
+            if x.hasPrefix("Image–text cosine similarity: "), y.hasPrefix("Image–text cosine similarity: "),
+               let a = Double(x.split(separator: " ").last ?? ""), let b = Double(y.split(separator: " ").last ?? "") {
+                return abs(a - b) <= 0.01
+            }
+            return x == y && n == m
+        case let (.classification(x), .classification(y)):
+            return x.count == y.count && zip(x, y).allSatisfy {
+                $0.label == $1.label && abs($0.probability - $1.probability) <= 0.01
+            }
+        case let (.embedding(x, _), .embedding(y, _)):
+            return x.count == y.count && zip(x, y).allSatisfy { abs($0 - $1) <= 0.01 }
+        default:
+            return false
+        }
+    }
+}
+
+private actor ReadyTime {
+    private var instant: ContinuousClock.Instant?
+    func mark() { if instant == nil { instant = .now } }
+    func value() -> ContinuousClock.Instant? { instant }
+}

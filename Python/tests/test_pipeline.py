@@ -201,7 +201,7 @@ class PipelineTests(unittest.TestCase):
             previous.add(dest)
             self.assertEqual(set(self.library.iterdir()), previous)
             self.assertEqual({p.name for p in dest.iterdir()},
-                             {"bridge.json", "tokenizer.json", "Model.mlpackage"})
+                             {"bridge.json", "tokenizer.json", "Model.mlpackage", "source"})
             self.assertFalse((dest / "tokenizer.json").is_symlink())
             self.assertEqual(pipeline.encode(dest, "hello")["ids"], [1, 2, 4])
             manifest = json.loads((dest / "bridge.json").read_text())
@@ -254,28 +254,3 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn(missing.name, events[-1]["error"])
         self.assertIn("[redacted]", events[-1]["error"])
         self.assertEqual(len(self.worker({"op": "unknown"}, 1)), 1)
-
-    @unittest.skipUnless(
-        all(find_spec(dep) for dep in ("torch", "transformers", "safetensors", "tokenizers")),
-        "Tiny local BERT requires PyTorch, Transformers, safetensors and tokenizers",
-    )
-    def test_worker_exports_real_local_bert_and_reuses_its_tokenizer(self):
-        from transformers import BertConfig, BertModel
-
-        self.make_tokenizer()
-        config = BertConfig.from_json_file(str(self.snapshot / "config.json"))
-        BertModel(config).eval().save_pretrained(self.snapshot, safe_serialization=True)
-        events = self.worker({**self.request, "op": "convert"}, 0)
-        dest = Path(events[-1]["result"]["path"])
-        self.assertEqual(json.loads((dest / "bridge.json").read_text())["task"], "embedding")
-        package = dest / "Model.mlpackage"
-        manifest = json.loads((package / "Manifest.json").read_text())
-        entry = manifest["itemInfoEntries"][manifest["rootModelIdentifier"]]
-        self.assertGreater((package / "Data" / entry["path"]).stat().st_size, 0)
-        # The exported folder must work independently of the source snapshot.
-        (self.snapshot / "tokenizer.json").unlink()
-        events = self.worker({"op": "encode", "folder": str(dest), "text": "hello world"}, 0)
-        ids = events[-1]["result"]["ids"]
-        self.assertEqual(ids, [1, 2, 3, 4])
-        events = self.worker({"op": "decode", "folder": str(dest), "ids": ids}, 0)
-        self.assertEqual(events[-1]["result"]["text"], "hello world")

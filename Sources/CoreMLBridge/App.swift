@@ -11,7 +11,8 @@ struct BridgeApp: App {
         Window("CoreMLBridge", id: "main") {
             Workbench(workspace: workspace)
                 .frame(minWidth: 850, minHeight: 570)
-                .onDisappear { workspace.cancel() }
+                .onAppear { workspace.startScheduler() }
+                .onDisappear { workspace.stopScheduler(); workspace.cancel() }
         }
         .defaultSize(width: 1040, height: 740)
         .commands {
@@ -59,6 +60,9 @@ func chooseLocation(_ title: String, directory: Bool = true) -> URL? {
 extension ModelTask {
     var symbol: String {
         switch self {
+        case .imageClassification: return "photo"
+        case .audioClassification, .speechRecognition: return "waveform"
+        case .imageText: return "photo.on.rectangle"
         case .embedding: return "point.3.connected.trianglepath.dotted"
         case .classification: return "tag"
         case .generation: return "text.alignleft"
@@ -69,9 +73,11 @@ extension ModelTask {
 extension ModelDetails {
     var formatName: String {
         switch format {
-        case "mlprogram": return "ML Program · FP16"
+        case "mlprogram": return precision.map { $0 == "float32" ? "ML Program · FP32" : "ML Program · FP16" } ?? "ML Program"
         case "needs-tools": return "Full converter required"
-        default: return "Neural network · FP32"
+        case "alternative": return "Local source"
+        case "blocked": return "Conversion blocked"
+        default: return format.hasSuffix("-direct") ? "Neural network · FP32" : format
         }
     }
 
@@ -151,6 +157,8 @@ struct Workbench: View {
             .navigationTitle(workspace.selectedModel == nil ? "Convert" : "Run model")
             .toolbar {
                 if let model = workspace.selectedModel {
+                    Button { export(model) } label: { Label("Export Core ML", systemImage: "square.and.arrow.up") }
+                        .disabled(workspace.busy || !model.validated || model.components.isEmpty)
                     Button { reveal(model) } label: { Label("Show in Finder", systemImage: "folder") }
                         .help("Show the exported Core ML package in Finder")
                 }
@@ -158,8 +166,16 @@ struct Workbench: View {
         }
     }
 
+    private func export(_ model: LocalModel) {
+        let panel = NSSavePanel()
+        panel.title = "Export Core ML"
+        panel.nameFieldStringValue = model.details.displayName + "-export"
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url { workspace.export(to: url) }
+    }
+
     private func reveal(_ model: LocalModel) {
-        NSWorkspace.shared.activateFileViewerSelecting([model.package])
+        NSWorkspace.shared.activateFileViewerSelecting([model.components.first.map { model.folder.appendingPathComponent($0) } ?? model.folder])
     }
 }
 
@@ -218,7 +234,7 @@ struct ActionRow: View {
 }
 
 struct SettingsView: View {
-    let workspace: Workspace
+    @Bindable var workspace: Workspace
 
     var body: some View {
         Form {
@@ -229,6 +245,11 @@ struct SettingsView: View {
             } footer: {
                 Text("Run scripts/setup.sh in the checkout to install the converter with uv. For a custom environment, choose its bin/python executable.")
             }
+            Section("Optimization") {
+                OptimizationSettingsView(settings: $workspace.optimizationSettings)
+                Stepper("Experiment budget: \(workspace.budgetGB) GB", value: $workspace.budgetGB, in: 1...1024)
+                Text(workspace.backgroundStatus).foregroundStyle(.secondary)
+            }
             Section {
                 location(workspace.library, "Models folder", directory: true, apply: workspace.setLibrary)
             } footer: {
@@ -236,7 +257,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 340)
+        .frame(width: 680, height: 700)
         .disabled(workspace.busy)
     }
 

@@ -71,26 +71,68 @@ func cosine(_ a: [Float], _ b: [Float]) throws -> Double {
 /// Core ML owns every forward pass. Only unsupported tokenizers need Python at inference.
 public actor TextPipeline {
     private let engine = InferenceEngine()
-    private var tokenizerCache: (data: Data, tokenizer: WordPiece?)?
+    private struct NativeTokens {
+        let data: Data
+        let pieces: WordPiece?
+        let words: WordLevel?
+    }
+    private var tokenizerCache: NativeTokens?
 
     public init() {}
 
     /// Avoid rebuilding a large vocabulary for every run. Comparing the actual
     /// file also handles a tokenizer being replaced at the same URL.
-    private func tokenizer(for model: LocalModel) throws -> WordPiece? {
-        guard model.details.family == "bert" || model.details.family == "distilbert" else { return nil }
+    private func tokenizer(for model: LocalModel) throws -> NativeTokens {
         let data = try Data(contentsOf: model.tokenizer)
-        if let tokenizerCache, tokenizerCache.data == data { return tokenizerCache.tokenizer }
-        let native = WordPiece(data: data)
-        tokenizerCache = (data, native)
+        if let tokenizerCache, tokenizerCache.data == data { return tokenizerCache }
+        let usePieces = ["bert", "distilbert"].contains(model.details.family)
+        let native = NativeTokens(data: data, pieces: usePieces ? WordPiece(data: data) : nil,
+                                  words: WordLevel(data: data))
+        tokenizerCache = native
         return native
     }
 
     public func run(model: LocalModel, text: String, comparison: String = "", limit: Int = 32,
-                    policy: ComputePolicy, worker: Worker,
+                    policy: ComputePolicy, worker: Worker, media: URL? = nil,
+                    engine: String = "coreml", allowFallback: Bool = true,
+                    onText: (@Sendable (String) async -> Void)? = nil,
                     progress: @escaping ProgressUpdate = { _ in }) async throws -> RunReport {
         try Task.checkCancellation()
         let details = model.details
+        guard engine == "coreml" || engine == "source" else {
+            throw BridgeError("Unknown inference engine: \(engine).")
+        }
+        if engine == "source" || model.status == "hybrid" || ![.generation, .classification, .embedding].contains(details.task) {
+            let result = try await worker.run(model: model, text: text, media: media, limit: limit,
+                                              policy: policy, engine: engine, progress: progress)
+            var elapsed = result.elapsedMilliseconds
+            let output: TextOutput
+            if engine == "source" && details.task == .embedding {
+                guard let vector = result.vector, !vector.isEmpty, vector.allSatisfy(\.isFinite) else {
+                    throw BridgeError("The source runtime returned an invalid embedding.")
+                }
+                var similarity: Double?
+                if !comparison.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let other = try await worker.run(model: model, text: comparison, media: nil, limit: limit,
+                                                     policy: policy, engine: engine, progress: progress)
+                    guard let values = other.vector, values.allSatisfy(\.isFinite) else {
+                        throw BridgeError("The source runtime returned an invalid comparison embedding.")
+                    }
+                    similarity = try cosine(vector, values)
+                    elapsed += other.elapsedMilliseconds
+                }
+                output = .embedding(vector: vector, similarity: similarity)
+            } else if (engine == "source" && details.task == .classification)
+                      || (details.task.requiresMedia && !model.labels.isEmpty && result.logits != nil) {
+                guard let logits = result.logits else { throw BridgeError("The source runtime returned no classification scores.") }
+                output = .classification(try rankedScores(logits: logits, labels: model.labels))
+            } else {
+                output = .generation(text: result.text, tokens: result.outputTokens, stop: "Completed")
+            }
+            return RunReport(output: output,
+                             inputTokens: 0, predictions: 0, elapsedMilliseconds: elapsed,
+                             plan: result.plan, policy: policy, fallback: nil)
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BridgeError("Enter some text first.")
         }
@@ -99,8 +141,12 @@ public actor TextPipeline {
         let native = try tokenizer(for: model)
         func encode(_ value: String) async throws -> [Int32] {
             try Task.checkCancellation()
-            if let ids = native?.encode(value) { return ids }
+            if let ids = native.words?.encode(value) ?? native.pieces?.encode(value) { return ids }
             return try await worker.encode(value, model: model)
+        }
+        func decode(_ ids: [Int32]) async throws -> String {
+            if let string = native.words?.decode(ids) { return string }
+            return try await worker.decode(ids, model: model)
         }
         let prompt = try await encode(text)
         var elapsed = 0.0, plan = "", count = 0, active = policy
@@ -113,14 +159,14 @@ public actor TextPipeline {
             let output = details.task == .embedding ? "embedding" : "logits"
             let result: Prediction
             do {
-                result = try await engine.predict(package: model.package, inputIDs: input,
+                result = try await self.engine.predict(package: model.package, inputIDs: input,
                                                   attentionMask: mask, output: output, policy: active)
-            } catch let error as ComputeFailure where active.permitsCPURetry {
+            } catch let error as ComputeFailure where allowFallback && active.permitsCPURetry {
                 try Task.checkCancellation()
                 await progress("Core ML couldn’t run that configuration. Trying CPU only.")
                 fallback = "Used CPU only. \(error.localizedDescription)"
                 active = .cpuOnly
-                result = try await engine.predict(package: model.package, inputIDs: input,
+                result = try await self.engine.predict(package: model.package, inputIDs: input,
                                                   attentionMask: mask, output: output, policy: active)
             }
             elapsed += result.elapsedMilliseconds
@@ -150,6 +196,7 @@ public actor TextPipeline {
             }
             let steps = min(limit, details.length - prompt.count)
             var generated: [Int32] = []
+            var completion = ""
             var reason = steps == limit ? "Token limit" : "Context full"
             for step in 1...steps {
                 await progress("Generating token \(step) of \(steps)")
@@ -161,9 +208,17 @@ public actor TextPipeline {
                 let next = Int32(index)
                 if model.eosIDs.contains(next) { reason = "End token"; break }
                 generated.append(next)
+                if let onText {
+                    // Emit the complete decoded prefix: tokenizer boundaries can
+                    // change earlier whitespace as additional tokens arrive.
+                    completion = try await decode(generated)
+                    if !completion.isEmpty { await onText(completion) }
+                }
             }
-            let completion = generated.isEmpty ? "" : try await worker.decode(generated, model: model)
+            if onText == nil && !generated.isEmpty { completion = try await decode(generated) }
             output = .generation(text: completion, tokens: generated.count, stop: reason)
+        default:
+            throw BridgeError("This task requires the media inference runner.")
         }
         try Task.checkCancellation()
         return RunReport(output: output, inputTokens: tokens, predictions: count, elapsedMilliseconds: elapsed,

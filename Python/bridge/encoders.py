@@ -131,21 +131,29 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
 
 
 def convert(
-    snapshot: Path, dest: Path, task: str, length: int, progress: Callable[[str], None]
+    snapshot: Path, dest: Path, task: str, length: int, progress: Callable[[str], None],
+    precision: str = "auto",
 ) -> dict:
     """Export a verified local Hub snapshot to the app's staging directory."""
     import coremltools as ct
     import numpy as np
 
+    raw = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
+    if precision == "auto":
+        # Transformers builds BERT/RoBERTa attention bias with float32's minimum.
+        # Casting that constant to fp16 produces -inf and 0 * -inf becomes NaN.
+        precision = "float32" if raw.get("model_type") in ("bert", "roberta") else "float16"
+    if precision not in ("float16", "float32"):
+        raise ValueError("Unsupported conversion precision.")
     traced, labels = _trace(snapshot, task, length, progress)
     output = "logits" if task == "classification" else "embedding"
-    progress("Converting the graph to a Core ML program with FP16 precision")
+    progress(f"Converting the graph to a Core ML program with {precision.upper()} precision")
     model = ct.convert(
         traced,
         source="pytorch",
         convert_to="mlprogram",
         minimum_deployment_target=ct.target.macOS14,
-        compute_precision=ct.precision.FLOAT16,
+        compute_precision=ct.precision.FLOAT32 if precision == "float32" else ct.precision.FLOAT16,
         inputs=[
             ct.TensorType(name=name, shape=(1, length), dtype=np.int32)
             for name in ("input_ids", "attention_mask")
@@ -156,4 +164,4 @@ def convert(
     )
     dest.mkdir(parents=True, exist_ok=True)
     model.save(str(dest / "Model.mlpackage"))
-    return {"labels": labels}
+    return {"labels": labels, "precision": precision}

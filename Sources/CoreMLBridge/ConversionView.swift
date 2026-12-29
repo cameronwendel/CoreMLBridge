@@ -1,3 +1,4 @@
+import AppKit
 import BridgeKit
 import SwiftUI
 
@@ -64,12 +65,12 @@ struct ConversionView: View {
             }
             Picker("Export format", selection: $workspace.source.exporter) {
                 Text("Automatic").tag("auto")
-                Text("ML Program · FP16").tag("mlprogram")
+                Text("ML Program").tag("mlprogram")
                 Text("Neural network · FP32").tag("direct")
             }
             .fixedSize()
             .help("Automatic uses ML Program when the full converter is installed. Smaller models can also use the lightweight exporter.")
-            Text("Use unquantized safetensors and a fast tokenizer. The full converter checks installed Transformers implementations for compatible text models.")
+            Text("Remote inspection contacts Hugging Face and may fetch configuration and shard index files. Review the required model files before conversion.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .disabled(workspace.busy)
@@ -98,6 +99,11 @@ struct ConversionView: View {
                     }
                 }
                 .padding(10).textSelection(.enabled)
+                if let files = details.files, !files.isEmpty {
+                    DisclosureGroup("Required files (\(files.count))") {
+                        ForEach(files, id: \.self) { file in Text(file).font(.caption.monospaced()).textSelection(.enabled) }
+                    }.padding(.horizontal, 10)
+                }
             }
         }
 
@@ -111,13 +117,31 @@ struct ConversionView: View {
             }
         }
 
+        if let details = workspace.preview, !workspace.source.local, (details.files ?? []).isEmpty {
+            Text("The required file list is unavailable. Check the model again before approving a download.")
+                .font(.callout).foregroundStyle(.orange)
+        }
+
         let checked = workspace.preview != nil
         ActionRow(workspace: workspace, title: checked ? "Convert to Core ML" : "Check model",
                   icon: checked ? "arrow.down.doc" : "magnifyingglass",
                   enabled: workspace.configured && workspace.preview?.format != "needs-tools"
-                      && !workspace.source.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            if checked { workspace.convert() } else { workspace.inspect() }
+                      && !workspace.source.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && (!checked || workspace.source.local || !(workspace.preview?.files ?? []).isEmpty)) {
+            if checked { approveConversion() } else { workspace.inspect() }
         }
+    }
+
+    private func approveConversion() {
+        guard let details = workspace.preview else { return }
+        guard !workspace.source.local else { workspace.convert(); return }
+        let files = details.files ?? []
+        let alert = NSAlert()
+        alert.messageText = "Approve model files?"
+        alert.informativeText = "Repository: \(details.repository)\nRevision: \(details.revision)\nSource weights: \(details.sizeText)\n\nFiles required for conversion (cached files will be reused):\n\(files.joined(separator: "\n"))"
+        alert.addButton(withTitle: "Approve and convert")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { workspace.convert() }
     }
 
     private func example(_ name: String, _ repository: String) -> some View {
