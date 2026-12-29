@@ -124,6 +124,36 @@ def _trace(snapshot: Path, task, length, progress):
     return traced, eos
 
 
+def _validate_saved(snapshot, package, task, length, progress):
+    """Compare the saved package with independent, unlowered source execution."""
+    import coremltools as ct
+    import numpy as np
+    import torch
+    from . import text_source
+
+    try:
+        progress("Checking saved Core ML scores and greedy tokens against the source")
+        source = text_source.load(snapshot, task)
+        saved = ct.models.MLModel(str(package), compute_units=ct.ComputeUnit.CPU_ONLY)
+        vocab = source.config.vocab_size
+        for n in sorted({1, min(3, length), length}):
+            ids = (np.arange(length, dtype=np.int32).reshape(1, length) + n) % vocab
+            mask = np.zeros((1, length), dtype=np.int32)
+            mask[:, :n] = 1
+            with torch.no_grad():
+                expected = source(input_ids=torch.from_numpy(ids[:, :n].copy()).long(),
+                                  use_cache=False, return_dict=True).logits[:, -1].numpy()
+            actual = saved.predict({"input_ids": ids, "attention_mask": mask})["logits"]
+            if (actual.shape != expected.shape or not np.isfinite(expected).all()
+                    or not np.isfinite(actual).all()
+                    or not np.allclose(actual, expected, rtol=0.05, atol=0.05)
+                    or not np.array_equal(actual.argmax(axis=-1), expected.argmax(axis=-1))):
+                return f"Saved Core ML scores or greedy token differ from source at prefix length {n}."
+    except Exception as exc:
+        return f"Saved Core ML validation unavailable: {type(exc).__name__}: {exc}"[:1000]
+    return None
+
+
 def convert(snapshot, dest, task, length, progress, precision="float16"):
     import coremltools as ct
     import numpy as np
@@ -137,6 +167,7 @@ def convert(snapshot, dest, task, length, progress, precision="float16"):
                        outputs=[ct.TensorType(name="logits", dtype=np.float32)], skip_model_load=True)
     dest.mkdir(parents=True, exist_ok=True)
     model.save(str(dest / "Model.mlpackage"))
+    validation_error = _validate_saved(snapshot, dest / "Model.mlpackage", task, length, progress)
     graph = None
     try:
         import torch
@@ -145,4 +176,5 @@ def convert(snapshot, dest, task, length, progress, precision="float16"):
         graph = graph_from_torchscript(traced, (ids, torch.ones_like(ids)))
     except Exception:
         pass
-    return {"graph": graph, "labels": [], "eos_token_ids": eos}
+    return {"graph": graph, "labels": [], "eos_token_ids": eos,
+            "validation_error": validation_error}

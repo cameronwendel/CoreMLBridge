@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -51,7 +52,8 @@ class ArchitectureTests(unittest.TestCase):
                 snapshot = Path(tmp) / "source"
                 source.save_pretrained(snapshot, safe_serialization=True)
                 target = Path(tmp) / "out"
-                architectures.convert(snapshot, target, "generation", 4, lambda _: None, precision="float32")
+                info = architectures.convert(snapshot, target, "generation", 4, lambda _: None)
+                self.assertIsNone(info["validation_error"])
                 compiled = ct.models.MLModel(str(target / "Model.mlpackage"), compute_units=ct.ComputeUnit.CPU_ONLY)
                 for prefix in ([1], [1, 4, 3], [2, 5, 7, 8]):
                     ids = np.zeros((1, 4), dtype=np.int32)
@@ -84,6 +86,20 @@ class ArchitectureTests(unittest.TestCase):
             path.write_text(json.dumps(raw))
             with self.assertRaisesRegex(ValueError, "custom code"):
                 source.inspect(request)
+
+    def test_saved_validation_rejects_bad_or_unavailable_prediction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "model"
+            _tiny("mamba", folder)
+            class BadPrediction:
+                def predict(self, inputs):
+                    return {"logits": np.full((1, 16), np.nan, dtype=np.float32)}
+            with patch.object(ct.models, "MLModel", return_value=BadPrediction()):
+                error = architectures._validate_saved(folder, Path(tmp) / "bad", "generation", 4, lambda _: None)
+                self.assertIn("differ", error)
+            with patch.object(ct.models, "MLModel", side_effect=RuntimeError("no runtime")):
+                error = architectures._validate_saved(folder, Path(tmp) / "bad", "generation", 4, lambda _: None)
+                self.assertIn("unavailable", error)
 
     def test_oversized_experts_run_source_fallback(self):
         from bridge import source, text_source
