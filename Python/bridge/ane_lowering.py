@@ -8,10 +8,10 @@ from pathlib import Path
 
 
 def lower_program(program):
-    """Rewrite constant-weight rank-three linear -> channels-first transpose.
+    """Rewrite fixed-shape, constant-weight rank-three linear projections.
 
     Returns the number of rewrites. Unknown shapes, dynamic weights, nested
-    control-flow, and intermediates with multiple consumers are left alone.
+    control-flow are left alone. Multiple consumers retain the original layout.
     """
     import numpy as np
     from coremltools.converters.mil.mil import Builder as mb
@@ -19,13 +19,8 @@ def lower_program(program):
 
     count = 0
     for block in program.functions.values():
-        for trans in list(block.operations):
-            if trans.op_type != 'transpose' or trans.x.op is None:
-                continue
-            linear = trans.x.op
-            if linear.op_type != 'linear' or list(trans.x.child_ops) != [trans]:
-                continue
-            if trans.x in block.outputs or trans.perm.val is None or list(trans.perm.val) != [0, 2, 1]:
+        for linear in list(block.operations):
+            if linear.op_type != 'linear':
                 continue
             shape = linear.x.shape
             weight, bias = linear.weight.val, linear.bias.val
@@ -34,16 +29,28 @@ def lower_program(program):
                     or bias.shape != (weight.shape[0],) or shape[2] != weight.shape[1]
                     or not np.isfinite(weight).all() or not np.isfinite(bias).all()):
                 continue
+            # Fuse a following transpose only if no other use observes the
+            # original layout. Otherwise restore it before replacing linear.
+            consumers = list(linear.outputs[0].child_ops)
+            trans = consumers[0] if len(consumers) == 1 else None
+            fuse = (linear.outputs[0] not in block.outputs and trans is not None
+                    and trans.op_type == 'transpose' and trans.perm.val is not None
+                    and list(trans.perm.val) == [0, 2, 1])
+            old_op = trans if fuse else linear
+            old_var = old_op.outputs[0]
             scopes = [ScopeInfo(source=source, data=data) for source, data in linear.scopes.items()]
             with block, mb.scope(*scopes):
                 x = mb.transpose(x=linear.x, perm=[0, 2, 1], before_op=linear)
                 x = mb.expand_dims(x=x, axes=[2], before_op=linear)
                 x = mb.conv(x=x, weight=weight.reshape(weight.shape[0], weight.shape[1], 1, 1),
                             bias=bias, before_op=linear)
-                x = mb.squeeze(x=x, axes=[2], name=trans.outputs[0].name, before_op=linear)
-                if not block.try_replace_uses_of_var_after_op(anchor_op=trans, old_var=trans.outputs[0], new_var=x):
+                kwargs = {"name": old_var.name} if fuse else {}
+                x = mb.squeeze(x=x, axes=[2], before_op=linear, **kwargs)
+                if not fuse:
+                    x = mb.transpose(x=x, perm=[0, 2, 1], name=old_var.name, before_op=linear)
+                if not block.try_replace_uses_of_var_after_op(anchor_op=old_op, old_var=old_var, new_var=x):
                     raise ValueError('MIL output replacement failed')
-                block.remove_ops([trans, linear])
+                block.remove_ops([trans, linear] if fuse else [linear])
             count += 1
     program.validate()
     return count
@@ -76,8 +83,13 @@ def export_candidate(traced, samples, path, output_name, precision='float32', ch
         count = lower_program(program)
         if not count:
             return None
+        # This coremltools pass can fail on reductions without explicit axes.
+        # The standard merge-consecutive-transposes/reshapes passes remain enabled.
+        pipeline = ct.PassPipeline.DEFAULT
+        pipeline.remove_passes({'common::reduce_transposes'})
         candidate = ct.convert(program, convert_to='mlprogram', minimum_deployment_target=ct.target.macOS14,
-                               skip_model_load=True)
+                               compute_precision=ct.precision.FLOAT32 if precision == 'float32' else ct.precision.FLOAT16,
+                               pass_pipeline=pipeline, skip_model_load=True)
         candidate.save(str(path))
         saved = ct.models.MLModel(str(path), compute_units=ct.ComputeUnit.CPU_ONLY)
         for sample, target in zip(samples, expected):

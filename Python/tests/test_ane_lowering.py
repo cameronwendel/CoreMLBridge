@@ -45,10 +45,22 @@ class LoweringTests(unittest.TestCase):
             expected = self.model(torch.from_numpy(sample['x'])).detach().numpy()
             np.testing.assert_allclose(model.predict(sample)['out'], expected, atol=.02, rtol=.02)
 
+    def test_plain_linear_output_preserves_layout(self):
+        model = torch.nn.Linear(4, 6).eval()
+        traced = torch.jit.trace(model, torch.from_numpy(self.samples[0]['x']))
+        result = export_candidate(traced, self.samples, self.path, 'out')
+        self.assertEqual(result['rewrites'], 1)
+        saved = ct.models.MLModel(str(self.path), compute_units=ct.ComputeUnit.CPU_ONLY)
+        actual = saved.predict(self.samples[1])['out']
+        expected = model(torch.from_numpy(self.samples[1]['x'])).detach().numpy()
+        self.assertEqual(actual.shape, (1, 3, 6))
+        np.testing.assert_allclose(actual, expected, rtol=.02, atol=.02)
+
     def test_fanout_and_failed_parity_leave_no_candidate(self):
         traced = torch.jit.trace(Projection(fanout=True).eval(), torch.from_numpy(self.samples[0]['x']))
-        self.assertIsNone(export_candidate(traced, self.samples, self.path, 'out'))
-        self.assertFalse(self.path.exists())
+        self.assertEqual(export_candidate(traced, self.samples, self.path, 'out')['rewrites'], 1)
+        import shutil
+        shutil.rmtree(self.path)
         self.assertIsNone(export_candidate(self.traced, self.samples, self.path, 'out', check=lambda a, b: False))
         self.assertFalse(self.path.exists())
 
