@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -97,6 +98,21 @@ class ArchitectureTests(unittest.TestCase):
             with patch.object(ct.models, "MLModel", return_value=BadPrediction()):
                 error = architectures._validate_saved(folder, Path(tmp) / "bad", "generation", 4, lambda _: None)
                 self.assertIn("differ", error)
+            class CloseWrongWinner:
+                def predict(self, inputs):
+                    values = np.zeros((1, 16), dtype=np.float32)
+                    values[0, 1] = 0.01
+                    return {"logits": values}
+            class SimpleSource:
+                config = SimpleNamespace(vocab_size=16)
+                def __call__(self, **kwargs):
+                    values = torch.zeros((1, 1, 16))
+                    values[0, 0, 0] = 0.01
+                    return SimpleNamespace(logits=values)
+            with patch("bridge.text_source.load", return_value=SimpleSource()), \
+                    patch.object(ct.models, "MLModel", return_value=CloseWrongWinner()):
+                error = architectures._validate_saved(folder, Path(tmp) / "bad", "generation", 4, lambda _: None)
+                self.assertIn("greedy token", error)
             with patch.object(ct.models, "MLModel", side_effect=RuntimeError("no runtime")):
                 error = architectures._validate_saved(folder, Path(tmp) / "bad", "generation", 4, lambda _: None)
                 self.assertIn("unavailable", error)
