@@ -511,6 +511,13 @@ final class Workspace {
                 }
                 choice = EngineChoice(engine: "source", policy: .cpuOnly)
             }
+            if self.automatic && self.performance.isSuppressed(choice, workload: context.key, report: self.currentBenchmark) {
+                let source = EngineChoice(engine: "source", policy: .cpuOnly)
+                guard model.hasSource, !self.performance.isSuppressed(source, workload: context.key, report: self.currentBenchmark) else {
+                    throw BridgeError("The available configuration failed for this workload. Run a fresh comparison or select a manual configuration.")
+                }
+                choice = source
+            }
             if measured == nil { self.record("Running without a validated comparison. No engine has been ranked.") }
             let start = ProcessInfo.processInfo.systemUptime
             let eligible = self.currentBenchmark?.results.contains { $0.choice == choice && $0.qualified } == true
@@ -521,18 +528,24 @@ final class Workspace {
                     do {
                         result = try await self.pipeline.run(model: attemptModel, text: self.text, comparison: self.comparison,
                             limit: self.tokenLimit, policy: choice.policy, worker: self.worker, media: self.media,
-                            engine: choice.engine, allowFallback: self.automatic,
+                            engine: choice.engine, allowFallback: self.automatic && !self.performance.isSuppressed(
+                                EngineChoice(engine: choice.engine, policy: .cpuOnly),
+                                workload: context.key, report: self.currentBenchmark),
                             onText: { [weak self] value in await self?.display(value, start: start) }, progress: progress)
                         break
                     } catch {
                         try Task.checkCancellation()
                         guard self.automatic, self.partialText.isEmpty, choice.engine != "source" else { throw error }
                         let next: EngineChoice
-                        if choice.engine != "coreml" && model.validated {
-                            next = EngineChoice(engine: "coreml", policy: .cpuOnly)
-                        } else if let original = self.selectedModel, original.hasSource {
+                        let cpu = EngineChoice(engine: "coreml", policy: .cpuOnly)
+                        let source = EngineChoice(engine: "source", policy: .cpuOnly)
+                        if choice.engine != "coreml" && model.validated &&
+                            !self.performance.isSuppressed(cpu, workload: context.key, report: self.currentBenchmark) {
+                            next = cpu
+                        } else if let original = self.selectedModel, original.hasSource &&
+                            !self.performance.isSuppressed(source, workload: context.key, report: self.currentBenchmark) {
                             attemptModel = original
-                            next = EngineChoice(engine: "source", policy: .cpuOnly)
+                            next = source
                         } else { throw error }
                         self.record("\(choice.title) failed. Retrying with \(next.title). " + error.localizedDescription)
                         self.observe(choice, context: context, start: start, count: 0, success: false, eligible: false)
@@ -540,6 +553,9 @@ final class Workspace {
                     }
                 }
                 try Task.checkCancellation()
+                if result.fallback != nil {
+                    self.observe(choice, context: context, start: start, count: 0, success: false, eligible: false, suppress: true)
+                }
                 self.report = result
                 let count: Int
                 if case .generation(_, let tokens, _) = result.output { count = max(1, tokens) } else { count = 1 }
@@ -553,11 +569,12 @@ final class Workspace {
         }
     }
 
-    private func observe(_ choice: EngineChoice, context: WorkloadFingerprint, start: TimeInterval, count: Int, success: Bool, eligible: Bool) {
+    private func observe(_ choice: EngineChoice, context: WorkloadFingerprint, start: TimeInterval, count: Int, success: Bool, eligible: Bool, suppress: Bool = false) {
         let key = context.key
         let value = PerformanceObservation(choice: choice, workload: key,
             completionMilliseconds: (ProcessInfo.processInfo.systemUptime - start) * 1000,
             firstVisibleMilliseconds: firstText, outputItems: count, succeeded: success, qualified: eligible)
+        if suppress { performance.recordRoutingFailure(choice, workload: key, at: value.recordedAt) }
         if eligible || !success {
             memory.live.record(features: context.features, choice: choice,
                                milliseconds: value.completionMilliseconds, succeeded: success)

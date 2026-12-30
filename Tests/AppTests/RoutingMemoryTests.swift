@@ -126,4 +126,48 @@ final class RoutingMemoryTests: XCTestCase {
         XCTAssertEqual(combined.results.count, 1)
         XCTAssertEqual(combined.recommended?.choice, all)
     }
+
+    func testFailureSuppressionRequiresFreshRowAndPreservesManualLock() throws {
+        func measuredReport(_ timestamp: Int?) throws -> BenchmarkReport {
+            let measuredAt = timestamp.map { ",\"measuredAt\":\($0)" } ?? ""
+            let json = """
+            {"results":[
+             {"engine":"coreml","policy":"cpuOnly","coldMilliseconds":10,"warmMilliseconds":[10],
+              "medianMilliseconds":10,"plan":"","quality":"checked","qualified":true,"outputItems":1},
+             {"engine":"coreml","policy":"all","coldMilliseconds":5,"warmMilliseconds":[5],
+              "medianMilliseconds":5,"plan":"","quality":"checked","qualified":true,"outputItems":1\(measuredAt)}],
+             "failures":[],"workload":"embedding","createdAt":100}
+            """
+            return try JSONDecoder().decode(BenchmarkReport.self, from: Data(json.utf8))
+        }
+        var state = ModelPerformance()
+        state.recordRoutingFailure(all, workload: "k", at: Date(timeIntervalSinceReferenceDate: 10))
+        let memory = RoutingMemory(environment: "a")
+        func choice(_ report: BenchmarkReport, key: String = "k") -> EngineChoice? {
+            memory.route(state: state, report: report, key: key, features: [0.4], generation: false).choice
+        }
+        XCTAssertEqual(try choice(measuredReport(nil)), cpu)
+        XCTAssertEqual(try choice(measuredReport(5)), cpu)
+        XCTAssertEqual(try choice(measuredReport(20)), all)
+        XCTAssertEqual(try choice(measuredReport(5), key: "different"), all)
+        state.profile.manualLock = all
+        XCTAssertEqual(try choice(measuredReport(5)), all)
+        state.profile.manualLock = nil
+        let restored = try JSONDecoder().decode(ModelPerformance.self, from: JSONEncoder().encode(state))
+        XCTAssertTrue(restored.isSuppressed(all, workload: "k", report: try measuredReport(5)))
+    }
+
+    func testCarriedForwardRowDoesNotBecomeFreshOnReportRefresh() throws {
+        let previous = try report()
+        let json = """
+        {"results":[],"failures":[],"workload":"embedding","createdAt":100}
+        """
+        let update = try JSONDecoder().decode(BenchmarkReport.self, from: Data(json.utf8))
+        let combined = update.refreshing(previous)
+        var state = ModelPerformance()
+        state.recordRoutingFailure(all, workload: "k", at: Date(timeIntervalSinceReferenceDate: 10))
+        XCTAssertTrue(state.isSuppressed(all, workload: "k", report: combined))
+        XCTAssertEqual(state.choice(workload: "k", generation: false, report: combined), cpu)
+    }
+
 }

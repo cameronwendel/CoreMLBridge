@@ -73,9 +73,9 @@ struct RoutingMemory: Codable {
         if let lock = state.profile.manualLock { return (lock, "Manual selection", .manualLock) }
         guard let report, let base = state.choice(workload: key, generation: generation, report: report)
         else { return (nil, "Awaiting a validated comparison", .unavailable) }
-        let eligible = Set(report.results.filter(\.qualified).map(\.choice))
+        let eligible = Set(state.eligibleRows(workload: key, report: report).map(\.choice))
         guard eligible.contains(base) else { return (nil, "No qualified configuration", .unavailable) }
-        let history = state.profile.observations.filter { $0.workload == key && eligible.contains($0.choice) }
+        let history = state.profile.observations.filter { $0.workload == key && eligible.contains($0.choice) && state.observationIsCurrent($0) }
         let valid = history.filter { $0.qualified && $0.succeeded }
         if Dictionary(grouping: valid, by: \.choice).values.filter({ $0.count >= 3 }).count >= 2 {
             return (base, "Measured on similar requests for this model", .measured)

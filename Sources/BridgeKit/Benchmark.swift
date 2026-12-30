@@ -12,10 +12,13 @@ public struct BenchmarkResult: Codable, Sendable {
     public let quality: String
     /// Absent on reports saved before hardware evidence was recorded.
     public private(set) var hardwareEvidence: HardwareEvidence? = nil
+    /// Timestamp of this row, retained when an abbreviated report is refreshed.
+    public private(set) var measuredAt: Date? = nil
 
     func recordingEvidence() -> Self {
         var row = self
         row.hardwareEvidence = HardwareEvidence(engine: engine, policy: policy, plan: plan)
+        row.measuredAt = Date()
         return row
     }
     public var failedValidation: Bool {

@@ -51,8 +51,16 @@ extension LocalModel {
     }
 }
 
+struct RoutingFailure: Codable {
+    let choice: EngineChoice
+    let workload: String
+    let recordedAt: Date
+}
+
 struct ModelPerformance: Codable {
     var profile = PerformanceProfile()
+    // Optional for compatibility with profiles saved before failure suppression.
+    var routingFailures: [RoutingFailure]?
     var goal: PerformanceGoal = .balanced
     var target = 1.0
     var benchmark: BenchmarkReport?
@@ -66,13 +74,39 @@ struct ModelPerformance: Codable {
     var attempted: [String: String] = [:]
     var environment = ""
 
+    mutating func recordRoutingFailure(_ choice: EngineChoice, workload: String, at date: Date = Date()) {
+        var failures = routingFailures ?? []
+        failures.removeAll { $0.choice == choice && $0.workload == workload }
+        failures.append(RoutingFailure(choice: choice, workload: workload, recordedAt: date))
+        routingFailures = failures
+        lastFull = nil
+    }
+
+    func isSuppressed(_ choice: EngineChoice, workload: String, report: BenchmarkReport?) -> Bool {
+        guard let failure = routingFailures?.last(where: { $0.choice == choice && $0.workload == workload }) else { return false }
+        // A report refresh can carry older rows forward; only a newly measured
+        // qualified row can clear a failure, never the report timestamp.
+        return !((report?.results.contains { row in
+            row.choice == choice && row.qualified && (row.measuredAt.map { $0 > failure.recordedAt } ?? false)
+        }) ?? false)
+    }
+
+    func observationIsCurrent(_ observation: PerformanceObservation) -> Bool {
+        guard let failure = routingFailures?.last(where: { $0.choice == observation.choice && $0.workload == observation.workload }) else { return true }
+        return observation.recordedAt > failure.recordedAt
+    }
+
+    func eligibleRows(workload: String, report: BenchmarkReport) -> [BenchmarkResult] {
+        report.results.filter { $0.qualified && !isSuppressed($0.choice, workload: workload, report: report) }
+    }
+
     func choice(workload: String, generation: Bool, report: BenchmarkReport?) -> EngineChoice? {
         if let lock = profile.manualLock { return lock }
         guard let report else { return nil }
-        let qualified = report.results.filter(\.qualified)
+        let qualified = eligibleRows(workload: workload, report: report)
         let active = generation ? goal : .fastestCompletion
         let eligible = Set(qualified.map(\.choice))
-        let real = profile.observations.filter { $0.workload == workload && $0.succeeded && $0.qualified && eligible.contains($0.choice) }
+        let real = profile.observations.filter { $0.workload == workload && $0.succeeded && $0.qualified && eligible.contains($0.choice) && observationIsCurrent($0) }
         let history = Dictionary(grouping: real, by: \.choice)
         // Do not let a single measurement of one engine displace all challengers.
         let matched = history.values.filter { $0.count >= 3 }.flatMap { $0 }
@@ -89,7 +123,7 @@ struct ModelPerformance: Codable {
         }
         return PerformanceSelection.recommend(profile: PerformanceProfile(observations: samples),
             workload: "fixture", goal: active, firstVisibleLimitMilliseconds: target * 1000)
-            ?? report.recommended?.choice
+            ?? qualified.first(where: { $0.choice == report.recommended?.choice })?.choice
     }
 }
 
@@ -161,6 +195,7 @@ extension ModelPerformance {
 
     mutating func clearTimings() {
         profile.observations = []
+        routingFailures = nil
         benchmark = nil
         lastFull = nil
         rotation = nil
