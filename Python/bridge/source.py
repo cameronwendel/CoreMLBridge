@@ -166,11 +166,17 @@ def inspect(request):
     vocab = raw.get("vocab_size")
     if type(vocab) is not int or not 2 <= vocab < 2**31:
         raise ValueError("Expected a positive vocab_size in config.json.")
-    if "tokenizer.json" not in source.sizes:
-        raise ValueError("Choose a snapshot with a fast tokenizer (tokenizer.json).")
     weights = source.weights()
     size = sum(source.sizes[n] or 0 for n in weights) if all(source.sizes[n] for n in weights) else None
-    names = ["config.json", "tokenizer.json"]
+    names = ["config.json"]
+    if "tokenizer.json" in source.sizes:
+        names.append("tokenizer.json")
+    else:
+        from . import wordpiece
+        names.extend(wordpiece.required_files(source.sizes, family, task))
+        special = source.read("special_tokens_map.json") if "special_tokens_map.json" in names else None
+        wordpiece.build(source.get("vocab.txt"), source.read("tokenizer_config.json"),
+                        family, vocab, raw.get("pad_token_id") or 0, special, validate_only=True)
     if "generation_config.json" in source.sizes and task == "generation":
         names.append("generation_config.json")
     pad = raw.get("pad_token_id", 1 if family == "roberta" else 0)

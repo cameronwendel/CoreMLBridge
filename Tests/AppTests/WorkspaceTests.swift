@@ -228,6 +228,11 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertNil(workspace.error, workspace.error ?? "")
             let model = try XCTUnwrap(workspace.selectedModel)
             XCTAssertEqual(model.details.family, item.family)
+            if item.family == "distilbert" {
+                let native = try XCTUnwrap(WordPiece(url: model.tokenizer))
+                XCTAssertEqual(native.encode(item.prompt), [2, 11, 13, 12, 3])
+                XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "distilbert/tokenizer.json").path))
+            }
             // The app import must publish the same registry outcome and recipe
             // as the manifest it subsequently executes.
             let recordData = try Data(contentsOf: model.folder.appending(path: "conversion-record.json"))

@@ -2,7 +2,7 @@
 
 This module is the Agent 01 slice for ModelManifest v0.1 (see
 docs/INTERFACES.md, Hermes-owned). It inventories a *local* model folder by
-reading only ``config.json`` and ``model.safetensors.index.json`` (both
+reading model configuration, shard index and optional WordPiece metadata (each
 capped at 16 MiB, mirroring ``bridge.source.Source.read``) and by stating
 top-level files. It never loads weights, never imports model code, never
 uses ``trust_remote_code``, and performs no network access or downloads.
@@ -305,10 +305,14 @@ def inspect_local(path, *, task="auto", length=128):
     has_processor = bool(name_set & _PROCESSOR_FILES)
     if detected_task in _TEXT_TASKS:
         if not has_tokenizer_json:
-            diagnostics.append(_diagnostic(
-                "missing_tokenizer", "error",
-                "No fast tokenizer (tokenizer.json) in the model folder.",
-                "Add tokenizer.json from the checkpoint, or choose a snapshot with a fast tokenizer."))
+            from . import wordpiece
+            try:
+                wordpiece.required_files(sizes, family, detected_task)
+                wordpiece.from_folder(directory, family, vocab_size, pad_id, validate_only=True)
+            except (ValueError, OSError, TypeError) as exc:
+                diagnostics.append(_diagnostic(
+                    "missing_tokenizer", "error", str(exc),
+                    "Add tokenizer.json or a supported standard BERT WordPiece tokenizer."))
     elif detected_task == "imageText":
         if not has_tokenizer_any:
             diagnostics.append(_diagnostic(

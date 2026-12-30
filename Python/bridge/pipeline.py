@@ -212,6 +212,10 @@ def convert(request, progress):
             shutil.copyfile(snapshot / name, retained / name)
         snapshot = retained
         register(metadata, snapshot, files)
+        if not (snapshot / "tokenizer.json").exists():
+            from . import wordpiece
+            built = wordpiece.from_folder(snapshot, metadata["family"], metadata["vocabSize"], metadata["padID"])
+            built.save(str(snapshot / "tokenizer.json"))
         tok = tokenizer(snapshot / "tokenizer.json")
         if any(not 0 <= tid < metadata["vocabSize"] for tid in tok.get_vocab().values()):
             raise ValueError("This tokenizer contains IDs outside the model vocabulary.")
