@@ -4,7 +4,7 @@ Acceptance requires demonstrated functionality, independently reproducible resul
 
 ## Current integration status
 
-The December 29 M1 run at `4be27ca` passed 399 Python tests and 36 app tests. BridgeKit passed all 47 tests after the missing real GPT fixture was supplied on a separate run. The signed bundle installed its managed Python environment from Settings. A local 128-token MiniLM import produced a 384-dimensional embedding. Its CPU + Neural Engine policy planned 167 CPU operations and zero Neural Engine operations. It does not demonstrate physical acceleration.
+The December 29 M1 run at `58fea8b` passed 410 Python, 49 BridgeKit and 36 app tests together, with no skips. The app imported and ran 14 generated text families, including a vocabulary-only DistilBERT snapshot and a single-group Falcon H1. The earlier live UI check used `4be27ca`. The signed bundle installed its managed Python environment from Settings. A local 128-token MiniLM import produced a 384-dimensional embedding. Its CPU + Neural Engine policy planned 167 CPU operations and zero Neural Engine operations. It does not demonstrate physical acceleration.
 
 Granite 4.0 H-350M and MiniIndo 1B passed short-context CPU inference through the application with their source and Core ML paths locked separately. These results cover specific checkpoints and inputs. They do not establish universal compatibility.
 
