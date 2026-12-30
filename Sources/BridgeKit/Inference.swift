@@ -299,8 +299,33 @@ public actor InferenceEngine {
         guard let plan = try? await MLComputePlan.load(contentsOf: url, configuration: configuration) else {
             return ("Core ML could not provide a compute plan.", nil)
         }
-        var cpu = 0, gpu = 0, neuralEngine = 0
-        func count(_ usage: MLComputePlan.DeviceUsage?) {
+        return summarize(plan)
+    }
+
+    // Keep synchronous collection traversal out of the async function. Swift
+    // 6.3.3 crashes in SwiftArrayPropertyOpt when optimizing the combined body.
+    @available(macOS 14.4, *)
+    @inline(never)
+    private static func summarize(_ plan: MLComputePlan) -> (String, Int?) {
+        var counts = DeviceCounts()
+        switch plan.modelStructure {
+        case .program(let program):
+            if let main = program.functions["main"] { counts.visit(main.block, in: plan) }
+        case .neuralNetwork(let network):
+            counts.visit(network, in: plan)
+        default:
+            break
+        }
+        return counts.summary
+    }
+
+    @available(macOS 14.4, *)
+    private struct DeviceCounts {
+        private var cpu = 0
+        private var gpu = 0
+        private var neuralEngine = 0
+
+        mutating func add(_ usage: MLComputePlan.DeviceUsage?) {
             guard let usage else { return }
             switch usage.preferred {
             case .cpu: cpu += 1
@@ -309,21 +334,23 @@ public actor InferenceEngine {
             @unknown default: break
             }
         }
-        func visit(_ block: MLModelStructure.Program.Block) {
+
+        @inline(never)
+        mutating func visit(_ block: MLModelStructure.Program.Block, in plan: MLComputePlan) {
             for operation in block.operations {
-                count(plan.deviceUsage(for: operation))
-                operation.blocks.forEach(visit)
+                add(plan.deviceUsage(for: operation))
+                for child in operation.blocks { visit(child, in: plan) }
             }
         }
-        switch plan.modelStructure {
-        case .program(let program):
-            if let main = program.functions["main"] { visit(main.block) }
-        case .neuralNetwork(let network):
-            for layer in network.layers { count(plan.deviceUsage(for: layer)) }
-        default:
-            break
+
+        @inline(never)
+        mutating func visit(_ network: MLModelStructure.NeuralNetwork, in plan: MLComputePlan) {
+            for layer in network.layers { add(plan.deviceUsage(for: layer)) }
         }
-        guard cpu + gpu + neuralEngine > 0 else { return ("Core ML reported no device preferences.", nil) }
-        return ("Preferred operations by device · Neural Engine \(neuralEngine) · GPU \(gpu) · CPU \(cpu)", neuralEngine)
+
+        var summary: (String, Int?) {
+            guard cpu + gpu + neuralEngine > 0 else { return ("Core ML reported no device preferences.", nil) }
+            return ("Preferred operations by device · Neural Engine \(neuralEngine) · GPU \(gpu) · CPU \(cpu)", neuralEngine)
+        }
     }
 }

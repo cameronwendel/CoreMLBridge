@@ -19,15 +19,13 @@ Hermes curates. A limitation is removed only with reproduced evidence.
 - The text strategy registry filters duplicate attempts. ML Program traces
   and direct native export still depend on model and operator support.
   Direct native exports have no TorchScript graph.
-- Core ML generation recomputes the full prefix. Source cache parity checks
+- Full-context generation is the baseline. Selected decoders can reuse explicit KV tensors. Source cache parity checks
   are opt-in. Whisper supports greedy English and one feature window.
 - Eligible text source runs reuse up to two PyTorch CPU sessions per
-  daemon. Media remains one-shot. Cancellation is cooperative and a silent
-  daemon can leave a request waiting indefinitely. See the
+  daemon. Media remains one-shot. Cancellation is cooperative. A persistent request that does not reply within ten minutes fails with an unknown outcome. The app retires that worker without replay. See the
   [worker contract](wave6/INTEGRATION.md#persistent-text-worker-at-86c9fb0).
 - Adaptive: coarse metadata fingerprint (batch one for text, unknown for media); confidence is a heuristic score, not calibrated probability.
-- Release: CI definitions unverified on GitHub, no signing/notarization (ad hoc local build only),
-  no clean-machine install test yet (Agent 12).
+- Release builds are ad hoc signed. The managed installer has been exercised on the development Mac. Independent distribution and notarization remain open.
 - Docs discrepancy: README "What works" is accurate for direct adapters;
   VALIDATION.md synthetic results must not be read as pretrained
   coverage. ROADMAP/COMPATIBILITY-PLAN targets are proposals, not results.

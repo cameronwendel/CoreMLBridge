@@ -108,7 +108,7 @@ Cancellation is cooperative. Shutdown signals registered runs. Queued runs
 can still execute before the shutdown reply, despite an earlier comment in
 the Python shutdown path suggesting they always receive an error. Swift
 cancels its pending waiters at shutdown. It allows two seconds before SIGTERM
-and one more second before SIGKILL. There is no general reply timeout.
+and one more second before SIGKILL. Persistent requests now time out after ten minutes. A timeout retires the daemon and does not trigger one-shot replay.
 Cleanup depends on explicit registry shutdown or stdin EOF. Progress reports
 a synthesized start event only.
 

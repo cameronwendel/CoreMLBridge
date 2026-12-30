@@ -19,21 +19,22 @@ notarized. Current dist build: ad hoc only.
 
 ## CI definitions (Agent 12 slice, `ba09952` base)
 
-Definitions only — no GitHub run is claimed until Hermes/owner pushes
-and the Actions tab shows results.
+[Run 52625473280](https://github.com/cameronwendel/CoreMLBridge/actions/runs/52625473280) passed Linux static checks and the hosted macOS test suite. The Swift 6.3.3 release optimizer crashed in compute-plan traversal. The follow-up separates the traversal from asynchronous loading. Check the latest run before releasing.
+
+For a local distribution check, run `python3.11 scripts/ci/package-local.py` from a clean checkout. It builds a versioned ZIP, extracts it, compares the files, verifies its ad hoc signature and arm64 slice, and records a SHA-256 manifest in `dist/`. It publishes nothing.
 
 | Workflow | Trigger | What it runs | Blocking policy |
 |---|---|---|---|
 | `.github/workflows/ci.yml` — `portable-static` | pull request / push to `main`, `integration` | Linux: `scripts/ci/validate-distribution.py` with PyYAML pinned from `uv.lock`, plus `bash -n` on documented scripts (syntax only, never executed) | Required for merge once Hermes/owner enables branch protection |
-| `.github/workflows/ci.yml` — `portable-python-swift` | same | macOS arm64 runner (`macos-15`): `./scripts/setup.sh` then `./scripts/test.sh` exactly as documented, Hub offline | Required for merge once branch protection is enabled |
+| `.github/workflows/ci.yml` — `portable-python-swift` | same | macOS arm64 runner (`macos-26`): `./scripts/setup.sh` then `./scripts/test.sh` exactly as documented, Hub offline | Required for merge once branch protection is enabled |
 | `.github/workflows/ci.yml` — `bundle-smoke` | same | macOS arm64 runner: `./scripts/build-app.sh`, `codesign --verify`, plist lint, no-weights-in-bundle asserts; runner copy discarded, nothing uploaded or published | Required for merge once branch protection is enabled |
 | `.github/workflows/hardware.yml` | **manual dispatch only** (`workflow_dispatch`) | Runner environment report, or `scripts/ane-probe.py` against runner-local fixtures only | **Never blocks pull requests**; results are runner-local evidence, not owner-hardware proof |
 
 No workflow downloads model weights, uses credentials, signs with a
 Developer ID, notarizes, or publishes a release. The documented setup
 downloads PyPI packages only (`uv sync --locked`); `HF_HUB_OFFLINE=1`
-is set in every job, and the two Swift tests that need a real local
-checkpoint (`BRIDGE_TEST_SNAPSHOT`, `BRIDGE_OFFLINE_MODEL`) stay
+is set in every job, and the Swift tests requiring local checkpoints
+(`BRIDGE_TEST_SNAPSHOT`, `BRIDGE_OFFLINE_MODEL`, `BRIDGE_TEST_GPT_DIR` and `BRIDGE_TEST_DECODERS`) stay
 skipped-by-design in CI.
 
 ## Portable vs hardware-dependent path (audit at `ba09952`)

@@ -1,11 +1,12 @@
 # CoreMLBridge — Master Status
 
-Lead / integration & acceptance authority: Hermes (default profile)
-Acceptance rule: demonstrated functionality + independently reproducible
-results + integration into the application workflow. Implemented modules
-and passing unit tests alone are insufficient. Only Hermes marks ACCEPTED.
+Acceptance requires demonstrated functionality, independently reproducible results and integration into the app. The historical plans below describe previous work assignments. See [current domain checks](wave6/DOMAIN-CHECKS.md) and [deployment checks](wave6/DEPLOYMENT.md) for current coverage.
 
 ## Current integration status
+
+The December 29 M1 run at `4be27ca` passed 399 Python tests and 36 app tests. BridgeKit passed all 47 tests after the missing real GPT fixture was supplied on a separate run. The signed bundle installed its managed Python environment from Settings. A local 128-token MiniLM import produced a 384-dimensional embedding. Its CPU + Neural Engine policy planned 167 CPU operations and zero Neural Engine operations. It does not demonstrate physical acceleration.
+
+Granite 4.0 H-350M and MiniIndo 1B passed short-context CPU inference through the application with their source and Core ML paths locked separately. These results cover specific checkpoints and inputs. They do not establish universal compatibility.
 
 All 12 feature branches have reviewed work merged on `integration`.
 **12 IN PROGRESS, 0 ACCEPTED.** The R-04 baseline is `477ff36` and
