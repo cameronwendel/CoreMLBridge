@@ -260,13 +260,12 @@ def encoder_precision_profile(precision="auto", model_type=None):
     """Resolved PrecisionProfile for the legacy encoder compute precision.
 
     Mirrors ``bridge.encoders.convert`` exactly: ``auto`` resolves to
-    float32 for BERT/RoBERTa (their attention-bias constant breaks in
-    fp16) and float16 otherwise; explicit values pass through.  Weights,
+    float32 for BERT, RoBERTa and Qwen3 encoders and float16 otherwise; explicit values pass through.  Weights,
     activations, and state all take the resolved compute precision --
     that conflation is precisely what separate fields now make visible.
     """
     if precision == "auto":
-        resolved = "float32" if model_type in ("bert", "roberta") else "float16"
+        resolved = "float32" if model_type in ("bert", "roberta", "qwen3") else "float16"
     elif precision in COMPUTE_PRECISIONS:
         resolved = precision
     else:

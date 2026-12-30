@@ -90,6 +90,10 @@ class PrecisionProfileTests(unittest.TestCase):
         bert = encoder_precision_profile("auto", model_type="bert")
         self.assertEqual((bert.weights_precision, bert.activations_precision,
                           bert.state_precision), ("float32", "float32", "float32"))
+        from bridge.pipeline import _effective_auto_precision
+        self.assertEqual(encoder_precision_profile("auto", model_type="qwen3"), bert)
+        self.assertEqual(_effective_auto_precision("embedding", "qwen3"), "float32")
+        self.assertEqual(_effective_auto_precision("generation", "qwen3"), "float16")
         other = encoder_precision_profile("auto", model_type="gpt2")
         self.assertEqual(other.weights_precision, "float16")
         explicit = encoder_precision_profile("float32", model_type="bert")

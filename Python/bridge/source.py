@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import architectures as architecture_adapter, bert_native, decoder_native, encoders, decoders
+from .registry import is_qwen_embedding
 
 _WEIGHTS = "model.safetensors"
 _INDEX = "model.safetensors.index.json"
@@ -130,6 +131,8 @@ def inspect(request):
             task = "imageText"
         elif any(str(a).endswith("ForSequenceClassification") for a in architectures):
             task = "classification"
+        elif is_qwen_embedding(family, source.name):
+            task = "embedding"
         elif family in decoders.SUPPORTED_MODELS or family in architecture_adapter.SUPPORTED_MODELS or any(
             str(a).endswith(("ForCausalLM", "LMHeadModel")) for a in architectures
         ):

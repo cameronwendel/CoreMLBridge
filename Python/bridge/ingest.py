@@ -48,6 +48,7 @@ import platform
 import re
 import importlib.metadata
 from pathlib import Path
+from .registry import is_qwen_embedding
 
 _MAX_METADATA_BYTES = 16 * 1024 * 1024
 _WEIGHTS = "model.safetensors"
@@ -101,7 +102,7 @@ def _role(name):
     return "other"
 
 
-def _detect_task(raw, family):
+def _detect_task(raw, family, repository=None):
     """Auto task detection mirroring bridge.source.inspect(), metadata only."""
     architectures = raw.get("architectures") or []
     if not isinstance(architectures, list):
@@ -124,6 +125,8 @@ def _detect_task(raw, family):
         return "imageText"
     if ends("ForSequenceClassification"):
         return "classification"
+    if is_qwen_embedding(family, repository):
+        return "embedding"
     if family in _GENERATION_FAMILIES or ends("ForCausalLM", "LMHeadModel"):
         return "generation"
     return "embedding"
@@ -255,7 +258,7 @@ def inspect_local(path, *, task="auto", length=128):
     elif task != "auto":
         detected_task = task
     elif raw is not None:
-        detected_task = _detect_task(raw, family)
+        detected_task = _detect_task(raw, family, repository)
 
     if type(length) is not int or not 2 <= length <= 512:
         diagnostics.append(_diagnostic(

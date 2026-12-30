@@ -59,14 +59,15 @@ def register(metadata, folder, files):
 
 def _effective_auto_precision(task, family):
     """Precision the adapters resolve ``auto`` to with no explicit argument:
-    encoders maps BERT/RoBERTa to float32 (else float16) and decoders
+    encoders maps BERT/RoBERTa/Qwen3 to float32 (else float16) and decoders
     defaults to float16. Plans carry this effective precision so the
     float32 retry is never enqueued when it would repeat the auto attempt
     (D-NR1): for BERT/RoBERTa, FP32-auto followed by an FP32 retry are the
     same effective plan (identical cps1 identity once resolved)."""
     if task == "generation":
         return "float32" if family in ("granitemoehybrid", "qwen2_moe", "falcon_h1") else "float16"
-    return "float32" if family in ("bert", "roberta") else "float16"
+    from .quantization import encoder_precision_profile
+    return encoder_precision_profile(model_type=family).activations_precision
 
 
 def _accepts_precision(fn):

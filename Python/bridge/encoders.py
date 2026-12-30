@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .registry import implementation
+from .quantization import encoder_precision_profile
 
 
 _CLASSIFIERS = {
@@ -24,7 +25,7 @@ def validate_config(raw: dict, task: str, length: int) -> None:
     if not isinstance(family, str) or "vocab_size" not in raw and family not in _CLASSIFIERS:
         raise ValueError("Expected a text encoder configuration with a vocabulary.")
     heads = (_CLASSIFIERS[family],) if family in _CLASSIFIERS else implementation(family, task)
-    if raw.get("is_decoder") or raw.get("is_encoder_decoder"):
+    if (raw.get("is_decoder") and not (family == "qwen3" and task == "embedding")) or raw.get("is_encoder_decoder"):
         raise ValueError("Decoder checkpoints cannot be exported as text encoders.")
     if raw.get("quantization_config") is not None or raw.get("quantization") is not None:
         raise ValueError("Choose unquantized Transformers weights in safetensors format.")
@@ -79,13 +80,21 @@ def _trace(snapshot: Path, task: str, length: int, progress: Callable[[str], Non
             self.model = model
 
         def forward(self, input_ids, attention_mask):
+            kwargs = {"use_cache": False} if raw.get("model_type") == "qwen3" else {}
             output = self.model(
-                input_ids=input_ids, attention_mask=attention_mask, return_dict=False
+                input_ids=input_ids, attention_mask=attention_mask, return_dict=False, **kwargs
             )[0]
             if task == "classification":
                 return output
-            weights = attention_mask.unsqueeze(-1).to(output.dtype)
-            pooled = (output * weights).sum(1) / weights.sum(1).clamp(min=1.0)
+            if raw.get("model_type") == "qwen3":
+                # The embedding checkpoint represents each sequence by its
+                # last non-padding token, independent of padding side.
+                positions = torch.arange(attention_mask.shape[1], device=attention_mask.device)
+                index = (attention_mask.to(torch.int64) * positions).argmax(dim=1)
+                pooled = output.gather(1, index[:, None, None].expand(-1, 1, output.shape[-1])).squeeze(1)
+            else:
+                weights = attention_mask.unsqueeze(-1).to(output.dtype)
+                pooled = (output * weights).sum(1) / weights.sum(1).clamp(min=1.0)
             return torch.nn.functional.normalize(pooled, dim=1, eps=1e-6)
 
     progress("Loading local safetensors")
@@ -142,7 +151,7 @@ def convert(
     if precision == "auto":
         # Transformers builds BERT/RoBERTa attention bias with float32's minimum.
         # Casting that constant to fp16 produces -inf and 0 * -inf becomes NaN.
-        precision = "float32" if raw.get("model_type") in ("bert", "roberta") else "float16"
+        precision = encoder_precision_profile(model_type=raw.get("model_type")).activations_precision
     if precision not in ("float16", "float32"):
         raise ValueError("Unsupported conversion precision.")
     traced, labels = _trace(snapshot, task, length, progress)

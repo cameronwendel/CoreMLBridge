@@ -1,5 +1,15 @@
 """Resolve additional text model implementations from the installed Transformers package."""
 
+import re
+
+
+def is_qwen_embedding(family, repository):
+    """Recognize the named Qwen3 embedding family without changing generic LMs."""
+    return (family == "qwen3" and isinstance(repository, str)
+            and re.fullmatch(r"Qwen3-Embedding-[A-Za-z0-9][A-Za-z0-9._-]*",
+                             repository.rsplit("/", 1)[-1]) is not None)
+
+
 def implementation(family, task):
     try:
         from transformers.models.auto import modeling_auto as auto

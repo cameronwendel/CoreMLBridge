@@ -88,7 +88,14 @@ def infer(source, task, text, limit, length, model=None, *, validate_decoder_cac
                           outputTokens=len(generated))
         elif task == "embedding":
             hidden = model(input_ids=inputs, attention_mask=mask, return_dict=True).last_hidden_state
-            pooled = torch.nn.functional.normalize(hidden.mean(dim=1), dim=1, eps=1e-6)[0]
+            if model.config.model_type == "qwen3":
+                positions = torch.arange(mask.shape[1], device=mask.device)
+                index = (mask.to(torch.int64) * positions).argmax(dim=1)
+                features = hidden[torch.arange(hidden.shape[0], device=hidden.device), index]
+            else:
+                weights = mask.unsqueeze(-1).to(hidden.dtype)
+                features = (hidden * weights).sum(1) / weights.sum(1).clamp(min=1.0)
+            pooled = torch.nn.functional.normalize(features, dim=1, eps=1e-6)[0]
             result.update(text="", vector=pooled.tolist())
         else:
             scores = model(input_ids=inputs, attention_mask=mask, return_dict=True).logits[0]
