@@ -11,18 +11,32 @@ Manual selections and power settings still apply.
 
 On the 128-token MiniLM ML Program import, the **All** compute policy
 repeatedly triggered a native signal 11 in Espresso during input copying.
-A standalone Swift program reproduced it. Standard text sessions now
-try one synthetic all-ones input in a disposable copy of the executable
-using the compiled model and the same policy. A failed startup, timeout,
-nonzero exit or signal disqualifies the trial. A real session still
-runs and must pass the existing output checks after a successful probe.
-Probe overhead is included in cold time. Warm predictions reuse the session.
+A standalone Swift program reproduced it. Under All, the app now compiles
+the package once and sends real token IDs to a child through local pipes.
+A stateless session reuses an idle worker. Each explicit KV generation
+owns one worker for the whole prefix and continuation. The KV cache stays
+inside that process. A transport failure, crash or 60-second prediction
+timeout retires the child. Cancellation does not request a CPU retry.
+Each binary message is limited to 64 MiB. End-to-end comparisons include
+process startup and transport where applicable. Prediction-only time
+measures the Core ML call inside the worker.
 
-The local benchmark completed with CPU, source, CPU + GPU, and CPU +
-Neural Engine results after the isolated All trial crashed. Device plans
-for the other Core ML results preferred CPU. The probe covers the
-two-input text path only. It cannot catch every later crash, or prove
-that a specific processor was used.
+On the M1, the benchmark excluded the crashing All trial and completed
+CPU, source, CPU + GPU and CPU + Neural Engine. All three successful Core ML
+plans preferred CPU for all 167 operations. A separate real All request
+crashed the worker and automatic CPU recovery reproduced all 384 MiniLM
+embedding elements exactly. The release executable also matched two
+CPU references over a single pipe session and exited cleanly at EOF.
+An isolated GPT test used CPU for deterministic comparison, replayed
+three sequences and matched the uncached top token at every position.
+These results do not verify physical Neural Engine activity.
+
+When a compute retry succeeds, the app records a failure for the requested
+route and excludes the combined timing from the speed comparison. Automatic
+selection suppresses that route for the affected model and workload until
+a later qualified measurement. Each result carries its own measurement
+time so copying an earlier result into a refreshed report cannot erase
+the failure. An explicit manual selection still takes precedence.
 
 ### Compression checks
 

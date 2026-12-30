@@ -105,9 +105,28 @@ final class AdaptiveTests: XCTestCase {
         XCTAssertTrue(comparison.results.contains { $0.policy == .cpuOnly })
         if !model.validated { XCTAssertNil(comparison.recommended) }
         for failure in comparison.failures where failure.policy == .all {
-            XCTAssertFalse(failure.message.contains("Cannot start All policy safety probe"))
-            XCTAssertFalse(failure.message.contains("requires the CoreMLBridge safety probe"))
+            XCTAssertFalse(failure.message.contains("Cannot start isolated text worker"))
+            XCTAssertFalse(failure.message.contains("requires the CoreMLBridge executable"))
             XCTAssertFalse(comparison.results.contains { $0.engine == failure.engine && $0.policy == failure.policy })
+        }
+        if model.validated, model.details.task == .embedding,
+           comparison.failures.contains(where: { $0.policy == .all && $0.engine == "coreml" &&
+               $0.message.contains("Isolated text prediction failed") }) {
+            let pipeline = TextPipeline()
+            let prompt = "A small bird flew across the sky."
+            let reference = try await pipeline.run(model: model, text: prompt, policy: .cpuOnly, worker: worker)
+            let recovered = try await pipeline.run(model: model, text: prompt, policy: .all, worker: worker)
+            guard case .embedding(let expected, _) = reference.output,
+                  case .embedding(let actual, _) = recovered.output else { return XCTFail("Missing embedding") }
+            XCTAssertEqual(actual.count, expected.count)
+            if let reason = recovered.fallback {
+                XCTAssertEqual(recovered.policy, .cpuOnly)
+                XCTAssertEqual(actual, expected)
+                print("Recovered \(actual.count) CPU values after \(reason)")
+            } else {
+                XCTAssertEqual(recovered.policy, .all)
+                XCTAssertTrue(zip(actual, expected).allSatisfy { abs($0 - $1) <= 0.01 })
+            }
         }
         if model.validated && model.hasSource && !model.components.isEmpty {
             XCTAssertEqual(comparison.results.prefix(2).map(\.engine), ["coreml", "source"])

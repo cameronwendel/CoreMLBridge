@@ -1,10 +1,12 @@
 # CoreMLBridge — Known Limitations
 
 - **All compute policy.** On the M1, a MiniLM ML Program crashed inside
-  Core ML under this policy. The app probes it in a child process for
-  standard two-input text sessions. A probe failure can appear in macOS
-  crash reports. Later inputs, KV decoders and other policies are outside
-  this protection. See [performance checks](PERFORMANCE.md).
+  Core ML under this policy. A separate process now runs native text
+  predictions including explicit KV decoding for All. Its crash can appear
+  in macOS reports. The app still compiles packages in process and loads
+  other native compute policies directly. A stalled prediction has a
+  60-second deadline in the isolated worker. Changing hardware or policy
+  can change the result. See [performance checks](PERFORMANCE.md).
 - **Media validation.** Two one-shot workers aborted during OpenMP shared
   memory initialization in a sandboxed run. A complete rerun passed all
   42 calls and reproduced the scores. The intermittent startup issue is

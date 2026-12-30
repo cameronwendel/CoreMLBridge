@@ -64,11 +64,26 @@ func cacheValuesAreFinite(_ array: MLMultiArray) -> Bool {
     return MLShapedArray<Float>(converting: array).scalars.allSatisfy(\.isFinite)
 }
 
+protocol TokenDecoder: Actor {
+    func append(_ token: Int32) async throws -> Prediction
+}
+
 public actor InferenceEngine {
     private var compilation: CompiledPackage?
     private var cached: Session?
 
-    public init() {}
+    private var worker: TextPolicyWorker?
+    private let isolatedPolicy: ComputePolicy?
+    private let helper: URL?
+
+    public init() { isolatedPolicy = .all; helper = nil }
+
+    // The child borrows a parent-owned compiled directory and must not recurse.
+    // Tests can also exercise the entire transport with a deterministic CPU model.
+    init(isolating policy: ComputePolicy?, helper: URL? = nil) {
+        isolatedPolicy = policy
+        self.helper = helper
+    }
 
     public func predict(
         package: URL, inputIDs: [Int32], attentionMask: [Int32],
@@ -85,7 +100,23 @@ public actor InferenceEngine {
             throw BridgeError("Choose logits or embedding as the output.")
         }
 
-        let session = try await load(package, policy: policy, textLength: inputIDs.count)
+        if policy == isolatedPolicy {
+            cached = nil
+            let compiled = try await prepare(package)
+            // Check out the idle process exclusively. A concurrent request
+            // cannot be cancelled by a different caller's timeout.
+            let active: TextPolicyWorker
+            if let idle = worker, idle.compiled === compiled, idle.running {
+                active = idle
+            } else {
+                active = try TextPolicyWorker(compiled: compiled, policy: policy, executable: helper)
+            }
+            worker = nil
+            let result = try await active.predict(ids: inputIDs, mask: attentionMask, output: output)
+            if compilation === compiled, cached == nil, worker == nil { worker = active }
+            return result
+        }
+        let session = try await load(package, policy: policy)
         let description = session.model.modelDescription
         let shape = [1, inputIDs.count]
         for name in ["input_ids", "attention_mask"] {
@@ -130,7 +161,15 @@ public actor InferenceEngine {
 
     /// A compiled model may be shared. Mutable K/V tensors belong to one
     /// generation and are discarded on completion, failure or cancellation.
-    func beginGeneration(package: URL, policy: ComputePolicy, context: Int) async throws -> Decoder {
+    func beginGeneration(package: URL, policy: ComputePolicy, context: Int) async throws -> any TokenDecoder {
+        try Task.checkCancellation()
+        if policy == isolatedPolicy {
+            // A generation owns its child. Dropping it releases the entire KV cache.
+            worker = nil
+            cached = nil
+            let compiled = try await prepare(package)
+            return IsolatedDecoder(worker: try TextPolicyWorker(compiled: compiled, policy: policy, executable: helper), context: context)
+        }
         let session = try await load(package, policy: policy)
         let description = session.model.modelDescription
         guard let cache = description.inputDescriptionsByName["cache"]?.multiArrayConstraint,
@@ -149,7 +188,7 @@ public actor InferenceEngine {
         return Decoder(session: session, context: context, cache: empty)
     }
 
-    actor Decoder {
+    actor Decoder: TokenDecoder {
         private let session: Session
         private var cache: MLMultiArray
         private let context: Int
@@ -206,36 +245,32 @@ public actor InferenceEngine {
         }
     }
 
-    private func load(_ package: URL, policy: ComputePolicy, textLength: Int? = nil) async throws -> Session {
-        guard package.isFileURL, package.pathExtension.lowercased() == "mlpackage" else {
+    private func prepare(_ package: URL) async throws -> CompiledPackage {
+        let borrowed = isolatedPolicy == nil
+        guard package.isFileURL, package.pathExtension.lowercased() == (borrowed ? "mlmodelc" : "mlpackage") else {
             throw BridgeError("Choose a local .mlpackage directory.")
         }
         let url = package.resolvingSymlinksInPath()
         let stamp = try PackageStamp(url)
-        if let cached, cached.compiled.stamp == stamp, cached.policy == policy {
-            return cached
-        }
-
-        // Keep only one model resident, especially when switching between large models.
+        if let compilation, compilation.stamp == stamp { return compilation }
+        worker = nil
         cached = nil
-        // Compilation is independent of the compute policy. Reuse the result even
-        // when the first load fails and the caller needs to retry on the CPU.
-        let compiled: CompiledPackage
-        if let compilation, compilation.stamp == stamp {
-            compiled = compilation
-        } else {
-            compilation = nil
-            compiled = CompiledPackage(try await MLModel.compileModel(at: url), stamp: stamp)
-            try Task.checkCancellation()
-            guard try PackageStamp(url) == stamp else {
-                throw BridgeError("The model changed during compilation. Run inference again.")
-            }
-            compilation = compiled
+        compilation = nil
+        let location = borrowed ? url : try await MLModel.compileModel(at: url)
+        let compiled = CompiledPackage(location, stamp: stamp, owned: !borrowed)
+        try Task.checkCancellation()
+        guard try PackageStamp(url) == stamp else {
+            throw BridgeError("The model changed during compilation. Run inference again.")
         }
-        if policy == .all, let textLength {
-            try await TextPolicyProbe.check(compiled: compiled.url, length: textLength)
-            try Task.checkCancellation()
-        }
+        compilation = compiled
+        return compiled
+    }
+
+    private func load(_ package: URL, policy: ComputePolicy) async throws -> Session {
+        worker = nil
+        let compiled = try await prepare(package)
+        if let cached, cached.compiled === compiled, cached.policy == policy { return cached }
+        cached = nil
         let configuration = MLModelConfiguration()
         configuration.computeUnits = policy.computeUnits
         let model: MLModel
@@ -262,14 +297,16 @@ public actor InferenceEngine {
     }
 
     /// Keep the temporary compiled directory alive for any in-flight predictions.
-    fileprivate final class CompiledPackage {
+    final class CompiledPackage: Sendable {
         let url: URL
-        let stamp: PackageStamp
-        init(_ url: URL, stamp: PackageStamp) {
+        fileprivate let stamp: PackageStamp
+        private let owned: Bool
+        fileprivate init(_ url: URL, stamp: PackageStamp, owned: Bool) {
+            self.owned = owned
             self.url = url
             self.stamp = stamp
         }
-        deinit { try? FileManager.default.removeItem(at: url) }
+        deinit { if owned { try? FileManager.default.removeItem(at: url) } }
     }
 
     /// A package can change in place without changing the top-level directory's timestamp.

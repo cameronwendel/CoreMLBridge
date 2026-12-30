@@ -20,11 +20,18 @@ final class InferenceTests: XCTestCase {
     }
 
     func testRealCacheMatchesBaselineAndResets() async throws {
+        try await verifyCache(engine: InferenceEngine())
+    }
+
+    func testIsolatedCacheMatchesBaselineAndResets() async throws {
+        try await verifyCache(engine: InferenceEngine(isolating: .cpuOnly))
+    }
+
+    private func verifyCache(engine cachedEngine: InferenceEngine) async throws {
         guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_GPT_DIR"] else {
             throw XCTSkip("Set BRIDGE_TEST_GPT_DIR to a validated local GPT import")
         }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        let cachedEngine = InferenceEngine()
         let baseline = InferenceEngine()
         // Returning to the first sequence checks that session state does not leak.
         for sequence: [Int32] in [[464, 3139, 286], [40, 1842], [464, 3139, 286]] {
@@ -57,6 +64,55 @@ final class InferenceTests: XCTestCase {
         XCTAssertEqual(ComputePolicy.all.computeUnits, .all)
         XCTAssertEqual(ComputePolicy.cpuOnly.computeUnits, .cpuOnly)
         XCTAssertEqual(ComputePolicy.cpuAndGPU.computeUnits, .cpuAndGPU)
+    }
+
+    func testIsolatedInputsAndInvalidOutput() async throws {
+        let package = try makeFixture().package
+        let engine = InferenceEngine(isolating: .cpuOnly)
+        for ids: [Int32] in [[4,3,2,1], [10,9,8,7]] {
+            let result = try await engine.predict(package: package, inputIDs: ids, attentionMask: [1,1,0,0],
+                                                  output: "logits", policy: .cpuOnly)
+            XCTAssertEqual(result.values, [Float(ids[0]), Float(ids[1]), 0, 0])
+            XCTAssertFalse(result.plan.isEmpty)
+        }
+        do {
+            _ = try await engine.predict(package: package, inputIDs: [1,2,3,4], attentionMask: [1,1,0,0],
+                                         output: "embedding", policy: .cpuOnly)
+            XCTFail("Missing output was accepted")
+        } catch is BridgeError { }
+    }
+
+    func testIsolatedWorkerCannotQualifyWithoutPrediction() async throws {
+        let package = try makeFixture().package
+        for helper in ["/usr/bin/true", "/usr/bin/false", "/missing/worker"] {
+            let engine = InferenceEngine(isolating: .all, helper: URL(fileURLWithPath: helper))
+            do {
+                _ = try await engine.predict(package: package, inputIDs: [1,2,3,4], attentionMask: [1,1,0,0],
+                                             output: "logits", policy: .all)
+                XCTFail("Accepted an exit without a prediction")
+            } catch is ComputeFailure { }
+            let recovery = try await engine.predict(package: package, inputIDs: [1,2,3,4], attentionMask: [1,1,0,0],
+                                                    output: "logits", policy: .cpuOnly)
+            XCTAssertEqual(recovery.values, [1,2,0,0])
+        }
+    }
+
+    func testCancellationStopsUnresponsiveWorker() async throws {
+        let package = try makeFixture().package
+        let helper = package.deletingLastPathComponent().appendingPathComponent("blocked")
+        try "#!/bin/sh\nexec /bin/sleep 60\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let engine = InferenceEngine(isolating: .all, helper: helper)
+        let task = Task {
+            try await engine.predict(package: package, inputIDs: [1,2,3,4], attentionMask: [1,1,0,0],
+                                     output: "logits", policy: .all)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Accepted a cancelled request")
+        } catch is CancellationError { }
     }
 
     func testNativeInferenceAndPackageReplacement() async throws {

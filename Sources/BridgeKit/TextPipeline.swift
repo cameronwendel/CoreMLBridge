@@ -199,7 +199,7 @@ public actor TextPipeline {
             var generated: [Int32] = []
             var completion = ""
             var reason = steps == limit ? "Token limit" : "Context full"
-            var decoder: InferenceEngine.Decoder?
+            var decoder: (any TokenDecoder)?
             if engine == "coreml-kv" { _ = try details.padded(prompt) }
 
             func cachedPrediction() async throws -> Prediction {

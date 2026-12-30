@@ -4,8 +4,8 @@ import SwiftUI
 
 @main
 enum BridgeEntry {
-    @MainActor static func main() {
-        if let status = TextPolicyProbe.runIfRequested() { exit(status) }
+    @MainActor static func main() async {
+        if let status = await TextPolicyWorker.runIfRequested() { exit(status) }
         BridgeApp.main()
     }
 }
