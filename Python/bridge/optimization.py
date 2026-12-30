@@ -135,12 +135,13 @@ def optimize(request, progress):
             ids = np.array([encoded + [int(manifest["padID"])] * (length - len(encoded))], dtype=np.int32)
             mask = np.array([[1] * len(encoded) + [0] * (length - len(encoded))], dtype=np.int32)
             with torch.no_grad():
-                expected = traced(torch.from_numpy(ids), torch.from_numpy(mask)).detach().cpu().numpy()[0]
-            actual = np.asarray(saved.predict({"input_ids": ids, "attention_mask": mask})[output_name])[0]
-            if not np.isfinite(actual).all() or not np.allclose(actual, expected, atol=0.05, rtol=0.05):
+                expected = traced(torch.from_numpy(ids), torch.from_numpy(mask)).detach().cpu().numpy()
+            actual = np.asarray(saved.predict({"input_ids": ids, "attention_mask": mask})[output_name])
+            if (actual.shape != expected.shape or not expected.size or not np.isfinite(expected).all()
+                    or not np.isfinite(actual).all() or not np.allclose(actual, expected, atol=0.05, rtol=0.05)):
                 raise ValueError("Candidate failed the held-out text output tolerance.")
-            expected_rows.append(expected)
-            actual_rows.append(actual)
+            expected_rows.append(expected[0])
+            actual_rows.append(actual[0])
         if len(token_sequences) < 4:
             raise ValueError("Quality-test inputs are not distinguishable by this tokenizer; candidate remains unvalidated.")
         if task == "classification":

@@ -494,7 +494,12 @@ def validate_text(snapshot, output, metadata, progress):
         actual = model.predict({"input_ids": ids, "attention_mask": mask})[key]
     except Exception as exc:
         return False, f"Saved package comparison unavailable: {type(exc).__name__}: {exc}"[:1000]
-    if not np.isfinite(actual).all() or not np.allclose(expected, actual, atol=0.05, rtol=0.05):
+    # allclose broadcasts. A scalar or a missing batch axis is never the
+    # promised output, even if all values happen to be within tolerance.
+    if expected.shape != actual.shape or not expected.size:
+        raise ValueError("Saved Core ML text output shape differs from the source.")
+    if (not np.isfinite(expected).all() or not np.isfinite(actual).all()
+            or not np.allclose(expected, actual, atol=0.05, rtol=0.05)):
         raise ValueError("Saved Core ML text output differs from the source beyond tolerance.")
     return True, "Saved package compared with source on a masked synthetic input using CPU."
 

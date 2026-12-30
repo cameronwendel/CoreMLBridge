@@ -38,6 +38,23 @@ class PipelineTests(unittest.TestCase):
         }
         (self.snapshot / "config.json").write_text(json.dumps(raw))
 
+    @unittest.skipUnless(find_spec("torch") and find_spec("coremltools"), "Full converter required")
+    def test_saved_text_validation_rejects_broadcastable_output(self):
+        import coremltools as ct
+        import numpy as np
+        import torch
+
+        metadata = {"family": "bert", "task": "classification", "length": 4,
+                    "vocabSize": 6, "padID": 0}
+        with patch.object(pipeline.encoders, "_trace", return_value=(lambda *_: torch.ones(1, 2), None)), \
+                patch.object(ct.models, "MLModel") as model:
+            for shape in ((2,), (1, 1), (2, 2)):
+                model.return_value.predict.return_value = {"logits": np.ones(shape)}
+                with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "shape"):
+                    pipeline.validate_text(self.snapshot, self.root, metadata, lambda _: None)
+            model.return_value.predict.return_value = {"logits": np.ones((1, 2))}
+            self.assertTrue(pipeline.validate_text(self.snapshot, self.root, metadata, lambda _: None)[0])
+
     def test_auto_task_and_explicit_override(self):
         (self.snapshot / "generation_config.json").write_text("{}")
         for family, head, expected in (
