@@ -60,13 +60,63 @@ final class ModelLibraryTests: XCTestCase {
         return folder
     }
 
-    func testExistingSchemaTwoRecordWithoutStatusRemainsReadable() throws {
-        let folder = try writeRecord(name: "schema-two-compatibility",
-                                     json: baseJSON(schema: 2, validated: false, components: ["Model.mlpackage"]),
-                                     package: true, tokenizer: true)
-        let model = try LocalModel(folder: folder)
-        XCTAssertEqual(model.status, "full")
-        XCTAssertFalse(model.validated)
+    func testSchemaTwoRequiresExplicitStatusEvenWhenValidated() throws {
+        for validated in [false, true] {
+            var json = baseJSON(schema: 2, validated: validated, components: ["Model.mlpackage"])
+            let folder = try writeRecord(name: "missing-status-\(validated)", json: json,
+                                         package: true, tokenizer: true)
+            XCTAssertThrowsError(try LocalModel(folder: folder)) {
+                XCTAssertTrue($0.localizedDescription.contains("explicit model status"))
+            }
+            json["status"] = NSNull()
+            let nullFolder = try writeRecord(name: "null-status-\(validated)", json: json,
+                                             package: true, tokenizer: true)
+            XCTAssertThrowsError(try LocalModel(folder: nullFolder))
+        }
+        let scan = try LocalModel.scanLibrary(in: root)
+        XCTAssertTrue(scan.models.isEmpty)
+        XCTAssertEqual(scan.diagnostics.count, 4)
+        XCTAssertTrue(scan.diagnostics.allSatisfy { $0.message.contains("explicit model status") })
+    }
+
+    func testSchemaTwoCoreMLStatusesRequireValidation() throws {
+        for status in ["full", "hybrid", "legacy"] {
+            for missing in [false, true] {
+                var json = baseJSON(schema: 2, status: status, validated: false,
+                                    components: ["Model.mlpackage"])
+                if missing { json.removeValue(forKey: "validated") }
+                let folder = try writeRecord(name: "\(status)-\(missing)", json: json,
+                                             package: true, tokenizer: true)
+                XCTAssertThrowsError(try LocalModel(folder: folder)) {
+                    XCTAssertTrue($0.localizedDescription.contains("validated=true"))
+                }
+            }
+        }
+        let scan = try LocalModel.scanLibrary(in: root)
+        XCTAssertTrue(scan.models.isEmpty)
+        XCTAssertEqual(scan.diagnostics.count, 6)
+        XCTAssertTrue(scan.diagnostics.allSatisfy { $0.message.contains("validated=true") })
+    }
+
+    func testLegacyMigrationAndSourceAlternativeRemainAvailable() throws {
+        let old = try writeRecord(name: "schema-one-legacy",
+                                  json: baseJSON(schema: 1, validated: false,
+                                                 components: ["Model.mlpackage"]),
+                                  package: true, tokenizer: true)
+        XCTAssertEqual(try LocalModel(folder: old).status, "legacy")
+        let migrated = try writeRecord(name: "migrated-legacy",
+                                       json: baseJSON(schema: 2, status: "legacy", validated: true,
+                                                      components: ["Model.mlpackage"]),
+                                       package: true, tokenizer: true)
+        XCTAssertTrue(try LocalModel(folder: migrated).isRunnable)
+        let source = try writeRecord(name: "source-alternative",
+                                     json: baseJSON(schema: 2, status: "alternative", validated: false,
+                                                    hasSource: true))
+        XCTAssertTrue(try LocalModel(folder: source).isRunnable)
+        let noSource = try writeRecord(name: "missing-source",
+                                       json: baseJSON(schema: 2, status: "alternative", validated: false,
+                                                      hasSource: false))
+        XCTAssertThrowsError(try LocalModel(folder: noSource))
     }
 
     /// (a) P-03a pairing test: an explicit blocked schema-1 record with

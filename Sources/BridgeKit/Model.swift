@@ -134,9 +134,15 @@ public struct LocalModel: Identifiable, Sendable {
         let fm = FileManager.default
         guard [1, 2].contains(manifest.schema) else { throw BridgeError("Unsupported model schema.") }
         let legacy = manifest.schema == 1
-        let state = manifest.status ?? (legacy ? "legacy" : "full")
+        guard legacy || manifest.status != nil else {
+            throw BridgeError("Schema 2 requires an explicit model status.")
+        }
+        let state = manifest.status ?? "legacy"
         guard ["full", "legacy", "hybrid", "alternative", "blocked"].contains(state) else {
             throw BridgeError("Unrecognized model status.")
+        }
+        if !legacy && ["full", "legacy", "hybrid"].contains(state) && manifest.validated != true {
+            throw BridgeError("Schema 2 Core ML models require validated=true.")
         }
         status = state
         diagnostic = manifest.diagnostic
@@ -274,8 +280,9 @@ extension LocalModel {
     public var isBlocked: Bool { status == "blocked" }
 
     /// Strict `init` already enforces the runnable invariants for every
-    /// non-blocked status (readable tokenizer, present components, retained
-    /// source for `alternative`), so `blocked` is the sole refused status.
+    /// non-blocked status (schema-2 Core ML validation, readable tokenizer,
+    /// present components, retained source for `alternative`), so `blocked`
+    /// is the sole refused status among successfully loaded records.
     /// `alternative` is runnable only through its retained source runtime;
     /// running it never counts as a Core ML conversion.
     public var isRunnable: Bool { !isBlocked }
