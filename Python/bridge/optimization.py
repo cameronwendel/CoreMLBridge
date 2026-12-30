@@ -9,7 +9,50 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from .quantization import legacy_optimization_profile
+from .quantization import QualityThresholds, evaluate_quality_gate, legacy_optimization_profile
+
+
+def _text_task_check(task, expected_rows, actual_rows):
+    """Compare task behavior on a small fixed text set, not ground truth."""
+    import numpy as np
+
+    expected = np.asarray(expected_rows)
+    actual = np.asarray(actual_rows)
+    if (expected.ndim != 2 or expected.shape != actual.shape or len(expected) != 8
+            or expected.shape[1] < (2 if task == "classification" else 1)
+            or not np.isfinite(expected).all() or not np.isfinite(actual).all()):
+        raise ValueError("Invalid held-out task output shape or values.")
+    thresholds = (QualityThresholds(min_label_agreement=1.0) if task == "classification"
+                  else QualityThresholds(min_embedding_cosine_similarity=0.99))
+    baseline = ([{"logits": row.tolist()} for row in expected] if task == "classification"
+                else expected.tolist())
+    candidate = ([{"logits": row.tolist()} for row in actual] if task == "classification"
+                 else actual.tolist())
+    # Weight-only quantization has no data calibration here. The required
+    # calibration split slot represents the separate synthetic numerical
+    # probe; it is not a claim that calibration data was used.
+    gate = evaluate_quality_gate(task, baseline, candidate, calibration_ids=["synthetic"],
+                                 eval_ids=[f"text-{i}" for i in range(8)], thresholds=thresholds)
+    if not gate.passed:
+        raise ValueError("Candidate failed the held-out task check: " + "; ".join(gate.failures))
+    if task == "classification":
+        return "8 distinct text cases: all labels matched source"
+
+    def top_neighbors(rows):
+        norms = np.linalg.norm(rows.astype(np.float64), axis=1)
+        if np.any(norms <= 0) or not np.isfinite(norms).all():
+            raise ValueError("Held-out retrieval contains an invalid embedding norm.")
+        normalized = rows / norms[:, None]
+        similarities = normalized @ normalized.T
+        np.fill_diagonal(similarities, -np.inf)
+        ordered = np.sort(similarities, axis=1)
+        if np.any(np.isclose(ordered[:, -1], ordered[:, -2], rtol=1e-7, atol=1e-8)):
+            raise ValueError("Held-out retrieval has an ambiguous top result.")
+        return np.argmax(similarities, axis=1)
+
+    if not np.array_equal(top_neighbors(expected), top_neighbors(actual)):
+        raise ValueError("Candidate changed a top retrieval result on the held-out text checks.")
+    return "8 distinct text cases: all top retrieval results matched source"
 
 
 def precision_profile_for(precision, base_compute_precision="float16"):
@@ -108,9 +151,11 @@ def optimize(request, progress):
         length, vocab = int(manifest["length"]), int(manifest["vocabSize"])
         output_name = "logits" if task == "classification" else "embedding"
         max_error = 0.0
+        synthetic_sequences = set()
         for seed in range(8):
             ids = (np.arange(length, dtype=np.int32) * (seed + 2) + seed + 3) % vocab
             ids = ids.reshape(1, length)
+            synthetic_sequences.add(tuple(ids[0].tolist()))
             mask = np.ones_like(ids)
             with torch.no_grad():
                 expected = traced(torch.from_numpy(ids), torch.from_numpy(mask)).detach().cpu().numpy()
@@ -137,26 +182,17 @@ def optimize(request, progress):
             with torch.no_grad():
                 expected = traced(torch.from_numpy(ids), torch.from_numpy(mask)).detach().cpu().numpy()
             actual = np.asarray(saved.predict({"input_ids": ids, "attention_mask": mask})[output_name])
-            if (actual.shape != expected.shape or not expected.size or not np.isfinite(expected).all()
+            if (actual.shape != expected.shape or expected.ndim != 2 or expected.shape[0] != 1
+                    or not expected.size or not np.isfinite(expected).all()
                     or not np.isfinite(actual).all() or not np.allclose(actual, expected, atol=0.05, rtol=0.05)):
                 raise ValueError("Candidate failed the held-out text output tolerance.")
             expected_rows.append(expected[0])
             actual_rows.append(actual[0])
-        if len(token_sequences) < 4:
-            raise ValueError("Quality-test inputs are not distinguishable by this tokenizer; candidate remains unvalidated.")
-        if task == "classification":
-            if any(int(np.argmax(a)) != int(np.argmax(b)) for a, b in zip(expected_rows, actual_rows)):
-                raise ValueError("Candidate changed a label on the held-out text checks.")
-            task_check = "8 text cases: all labels matched source"
-        else:
-            def ranks(rows, i):
-                query = rows[i]
-                return sorted((j for j in range(len(rows)) if j != i),
-                              key=lambda j: float(np.dot(query, rows[j]) /
-                                  max(float(np.linalg.norm(query) * np.linalg.norm(rows[j])), 1e-12)), reverse=True)
-            if any(ranks(expected_rows, i)[0] != ranks(actual_rows, i)[0] for i in range(len(examples))):
-                raise ValueError("Candidate changed a top retrieval result on the held-out text checks.")
-            task_check = "8 text cases: all top retrieval results matched source"
+        if len(token_sequences) != len(examples):
+            raise ValueError("Quality-test inputs are not all distinguishable by this tokenizer; candidate remains unvalidated.")
+        if token_sequences & synthetic_sequences:
+            raise ValueError("A held-out text input overlaps a synthetic input; candidate remains unvalidated.")
+        task_check = _text_task_check(task, expected_rows, actual_rows)
         shutil.copyfile(folder / "tokenizer.json", output / "tokenizer.json")
         for field in ("validatedVariants", "layout", "stateful_decoder"):
             manifest.pop(field, None)
