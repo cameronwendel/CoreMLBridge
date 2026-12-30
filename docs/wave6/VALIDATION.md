@@ -24,14 +24,15 @@ The public proposal and its approval flags remain unchanged.
 
 | Group | Validated Core ML | Source only | Untested | Total |
 | --- | ---: | ---: | ---: | ---: |
-| Proposed corpus | 16 | 1 | 23 | 40 |
+| Proposed corpus | 17 | 0 | 23 | 40 |
 | Additional checkpoints | 22 | 0 | 0 | 22 |
 
 The initial eight checks appear below and in [deployment checks](DEPLOYMENT.md).
 The additional 31 ran serially with public, revision-pinned safetensors
 and supporting data. File hashes matched Hub metadata. Selected files
 totaled 11,673,156,924 bytes including the failed DistilBERT attempt and
-its retry. This excludes API responses and transport overhead. Each
+its retry. A separately approved Falcon H1 retry added 1,045,239,116
+bytes. Both amounts exclude API responses and transport overhead. Each
 temporary snapshot and converted package was removed after the check.
 Repository code was disabled.
 
@@ -48,13 +49,18 @@ and size. It cannot estimate compatibility across the Hub.
   The retry used the checkpoint's own standard WordPiece vocabulary and
   tokenizer settings. The generated tokenizer encoded “This movie is
   excellent!” as `[101, 2023, 3185, 2003, 6581, 999, 102]`.
-- Falcon H1 failed Core ML conversion with an axis-range error. A source
-  probe ran before the app published an `alternative` record. It does not
-  count toward the 38 validated Core ML results.
+- The first Falcon H1 conversion failed with an axis-range error and ran
+  through the source alternative. The packaged app at `a46def3` converted
+  the same pinned weights with the new single-group Mamba2 implementation.
+  Saved logits and greedy tokens matched at prefixes of 1, 3, 7 and 8
+  positions. Three additional prompts matched all 12 generated tokens.
+  The matrix records the final outcome after this retry.
 - The results span multiple builds. The initial 25-model sweep used
   `4be27ca`. Follow-ups used the WordPiece work and subsequent validation
   changes. Earlier checkpoints have not all been rerun under the later
-  stricter output-shape check.
+  stricter output-shape check. At `a46def3` the extracted ZIP passed
+  MiniLM, DistilGPT2 and Mamba-130M checks using the app-installed runtime.
+  The matching bundle also passed the ViT, Whisper and CLIP probes below.
 
 To repeat one conversion on an existing local snapshot, build the app and
 run `.venv/bin/python scripts/check-snapshot.py "$SNAPSHOT"` from the repo

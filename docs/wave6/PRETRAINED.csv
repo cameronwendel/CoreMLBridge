@@ -38,7 +38,7 @@ HYB-02,allenai/OLMoE-1B-7B-0924,6d84c48581ece794365f2b8e9cfb043c68ade9c5,generat
 HYB-03,state-spaces/mamba-370m,b6c47221dc4908532cc9773d469d6b8cbe3f0762,generation,untested,No standard safetensors weight file identified
 HYB-04,openai/gpt-oss-20b,6cee5e81ee83917806bbde320786a8fb61efebee,generation,untested,Exceeds 12 GB before support files
 HYB-05,bigcode/starcoder2-3b,733247c55e3f73af49ce8e9c7949bf14af205928,generation,untested,Exceeds 12 GB before support files
-HYB-06,tiiuae/Falcon-H1-0.5B-Base,59fb76e8c5d3fc7441b062be638e1ba0afd5c687,generation,alternative,"Core ML conversion failed: ValueError: axis should be in the range [-1, 4]"
+HYB-06,tiiuae/Falcon-H1-0.5B-Base,59fb76e8c5d3fc7441b062be638e1ba0afd5c687,generation,coreml,Initially source only. Fixed-context retry matched 4 prefix probes and 3 four-token continuations on CPU.
 PRE-01,laion/CLIP-ViT-B-32-laion2B-s34B-b79K,1a25a446712ba5ee05982a381eed697ef9b435cf,imageText,coreml,"Generated image and text, cosine 0.41594 vs 0.41611"
 PRE-02,distilbert/distilgpt2,2290a62682d06624634c1f46a6ad5be0f47f38aa,generation,coreml,"16 positions, 3 four-token continuations with explicit cache"
 PRE-03,state-spaces/mamba-130m-hf,1e76775f628fbf1350fbe4dbb3d971ba64af25a1,generation,coreml,"8 positions, FP16 failed, FP32 passed 3 four-token continuations"

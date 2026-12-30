@@ -8,7 +8,7 @@ The December 29 M1 run at `58fea8b` passed 410 Python, 49 BridgeKit and 36 app t
 
 Granite 4.0 H-350M and MiniIndo 1B passed short-context CPU inference through the application with their source and Core ML paths locked separately. These results cover specific checkpoints and inputs. They do not establish universal compatibility.
 
-The [pretrained coverage matrix](wave6/PRETRAINED.csv) includes 38 Core ML smoke checks that passed and one source-only result across 39 attempted checkpoints. Sixteen of the 40 proposed checkpoints passed their Core ML probes. Falcon H1 used the source runtime and 23 proposed checkpoints remain untested. See the [method and limits](wave6/VALIDATION.md).
+The [pretrained coverage matrix](wave6/PRETRAINED.csv) records a successful Core ML comparison for each of 39 attempted checkpoints after fixes and retries. These include 17 of the 40 proposed checkpoints and 22 additional models. The other 23 proposed checkpoints remain untested. Falcon H1 initially ran through the source alternative. The packaged worker at `a46def3` subsequently converted the same revision and matched all 12 generated tokens. See the [method and limits](wave6/VALIDATION.md).
 
 All 12 feature branches have reviewed work merged on `integration`.
 **12 IN PROGRESS, 0 ACCEPTED.** The R-04 baseline is `477ff36` and

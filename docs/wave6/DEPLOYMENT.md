@@ -50,7 +50,7 @@ A manual run or benchmark must surface a failure without crediting a fallback.
 
 ## M1 checks
 
-Two additional pretrained decoders ran at context eight, CPU only. The
+Three additional pretrained decoders ran at context eight, CPU only. The
 saved packages matched the source on prefix probes and on four generated
 tokens for each of three prompts. The ranges below are the medians of five
 warm four-token runs per prompt, excluding tokenization and model loading.
@@ -59,6 +59,7 @@ These are smoke tests, not long-context or task-quality measurements.
 | Model | Revision | Median range |
 | --- | --- | --- |
 | ibm-granite/granite-4.0-h-350m | `3b17b717b8f2f5d305b0a92c1491e239aeda19c8` | 236–263 ms |
+| tiiuae/Falcon-H1-0.5B-Base | `59fb76e8c5d3fc7441b062be638e1ba0afd5c687` | 441–451 ms |
 | artorialabs/MiniIndo-1B-A100M-MoE | `097cc47593a530f94812031348b4f965fdc90324` | 1,165–1,314 ms |
 
 MiniIndo routed two of 38 experts per position across 24 layers. Before the
