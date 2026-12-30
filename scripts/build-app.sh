@@ -27,7 +27,7 @@ if [[ "$uv_version" != "uv 0.9.16" && "$uv_version" != "uv 0.9.16 ("*")" ]]; the
     echo "Build requires uv 0.9.16 so the bundled binary and license match." >&2
     exit 1
 fi
-if ! /usr/bin/lipo -verify_arch arm64 "$uv_bin"; then
+if ! /usr/bin/lipo "$uv_bin" -verify_arch arm64; then
     echo "The bundled uv must support arm64: $uv_bin" >&2
     exit 1
 fi

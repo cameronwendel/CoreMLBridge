@@ -19,7 +19,7 @@ notarized. Current dist build: ad hoc only.
 
 ## CI definitions (Agent 12 slice, `ba09952` base)
 
-[Run 52625473280](https://github.com/cameronwendel/CoreMLBridge/actions/runs/52625473280) passed Linux static checks and the hosted macOS test suite. The Swift 6.3.3 release optimizer crashed in compute-plan traversal. The follow-up separates the traversal from asynchronous loading. The separate bundle job in [run 52658803585](https://github.com/cameronwendel/CoreMLBridge/actions/runs/52658803585) was cancelled after 15 minutes waiting for a runner. Bundle checks and tests now run on one macOS host. Check the latest run before releasing.
+[Run 52625473280](https://github.com/cameronwendel/CoreMLBridge/actions/runs/52625473280) passed Linux static checks and the hosted macOS test suite. The Swift 6.3.3 release optimizer crashed in compute-plan traversal. The follow-up separates the traversal from asynchronous loading. The separate bundle job in [run 52658803585](https://github.com/cameronwendel/CoreMLBridge/actions/runs/52658803585) was cancelled after 15 minutes waiting for a runner. Bundle checks and tests now run on one macOS host. The [subsequent retry](https://github.com/cameronwendel/CoreMLBridge/actions/runs/52661501712/attempts/2) linked the release executable under Swift 6.3.3, then failed during the arm64 check because this version of `lipo` expects the binary before `-verify_arch`. Both packaging scripts now use that argument order. Check the latest run before releasing.
 
 For a local distribution check, run `python3.11 scripts/ci/package-local.py` from a clean checkout. It builds a versioned ZIP, extracts it, compares the files, verifies its ad hoc signature and arm64 slice, and records a SHA-256 manifest in `dist/`. It publishes nothing.
 

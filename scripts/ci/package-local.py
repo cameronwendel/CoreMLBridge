@@ -48,7 +48,7 @@ def package():
         copy = extracted / app.name
         run("codesign", "--verify", "--strict", str(copy))
         run("diff", "-qr", str(app), str(copy))
-        run("lipo", "-verify_arch", "arm64", str(copy / "Contents/MacOS/CoreMLBridge"))
+        run("lipo", str(copy / "Contents/MacOS/CoreMLBridge"), "-verify_arch", "arm64")
         with temp.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         manifest = {
