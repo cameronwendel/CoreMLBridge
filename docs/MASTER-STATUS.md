@@ -4,11 +4,13 @@ Acceptance requires demonstrated functionality, independently reproducible resul
 
 ## Current integration status
 
+The December 30 M1 run passed 521 tests without skips. A separate app test then verified the same formatted Qwen2.5 Instruct question on the source, original Core ML, cache and layout paths. The [practical checks](wave6/PRACTICAL.md) distinguish output agreement from task accuracy.
+
 The December 29 M1 run at `58fea8b` passed 410 Python, 49 BridgeKit and 36 app tests together, with no skips. The app imported and ran 14 generated text families, including a vocabulary-only DistilBERT snapshot and a single-group Falcon H1. The earlier live UI check used `4be27ca`. The signed bundle installed its managed Python environment from Settings. A local 128-token MiniLM import produced a 384-dimensional embedding. Its CPU + Neural Engine policy planned 167 CPU operations and zero Neural Engine operations. It does not demonstrate physical acceleration.
 
 Granite 4.0 H-350M and MiniIndo 1B passed short-context CPU inference through the application with their source and Core ML paths locked separately. These results cover specific checkpoints and inputs. They do not establish universal compatibility.
 
-The [pretrained coverage matrix](wave6/PRETRAINED.csv) records a successful Core ML comparison for each of 39 attempted checkpoints after fixes and retries. These include 17 of the 40 proposed checkpoints and 22 additional models. The other 23 proposed checkpoints remain untested. Falcon H1 initially ran through the source alternative. The packaged worker at `a46def3` subsequently converted the same revision and matched all 12 generated tokens. See the [method and limits](wave6/VALIDATION.md).
+The [pretrained coverage matrix](wave6/PRETRAINED.csv) records a successful Core ML comparison for each of 41 attempted checkpoints after fixes and retries. These include 17 of the 40 proposed checkpoints and 24 additional models. See the [December 30 retrieval and generation checks](wave6/PRACTICAL.md) for per-task evidence. The other 23 proposed checkpoints remain untested. Falcon H1 initially ran through the source alternative. The packaged worker at `a46def3` subsequently converted the same revision and matched all 12 generated tokens. See the [method and limits](wave6/VALIDATION.md).
 
 All 12 feature branches have reviewed work merged on `integration`.
 **12 IN PROGRESS, 0 ACCEPTED.** The R-04 baseline is `477ff36` and

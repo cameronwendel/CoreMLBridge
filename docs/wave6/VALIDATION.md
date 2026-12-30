@@ -18,17 +18,17 @@ runner stall did not recur in the final run.
 ## Pretrained coverage on Apple M1
 
 The [checkpoint matrix](PRETRAINED.csv) lists the 40 proposed models first,
-then 22 additional public checkpoints. Each checkpoint counts once. An
+then 24 additional public checkpoints. Each checkpoint counts once. An
 `untested` row may have a metadata revision without downloaded weights.
 The public proposal and its approval flags remain unchanged.
 
 | Group | Validated Core ML | Source only | Untested | Total |
 | --- | ---: | ---: | ---: | ---: |
 | Proposed corpus | 17 | 0 | 23 | 40 |
-| Additional checkpoints | 22 | 0 | 0 | 22 |
+| Additional checkpoints | 24 | 0 | 0 | 24 |
 
 The initial eight checks appear below and in [deployment checks](DEPLOYMENT.md).
-The additional 31 ran serially with public, revision-pinned safetensors
+The next 31 ran serially with public, revision-pinned safetensors
 and supporting data. File hashes matched Hub metadata. Selected files
 totaled 11,673,156,924 bytes including the failed DistilBERT attempt and
 its retry. A separately approved Falcon H1 retry added 1,045,239,116
@@ -36,7 +36,12 @@ bytes. Both amounts exclude API responses and transport overhead. Each
 temporary snapshot and converted package was removed after the check.
 Repository code was disabled.
 
-The worker inspected the snapshot and tried automatic conversion with
+The two December 30 [practical checks](PRACTICAL.md) added Qwen3-Embedding-0.6B
+and Qwen2.5-0.5B-Instruct. The public safetensors, configuration and tokenizer
+files totaled 2,198,141,335 bytes. Each file matched the pinned Hub metadata.
+The checkpoints ran one at a time with remote code disabled.
+
+For the 31-checkpoint sweep, the worker inspected the snapshot and tried automatic conversion with
 optional variants disabled. Text used a fixed length of eight and compared
 a saved package with a source trace on a masked synthetic input. Vision
 used a generated probe. Whisper checked decoder prefixes on synthetic

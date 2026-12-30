@@ -61,3 +61,5 @@ EX-26,Snowflake/snowflake-arctic-embed-s,e596f507467533e48a2e17c007f0e1dacc837b3
 EX-29,microsoft/resnet-34,4d180fbdc81b4d5d4eaa86ab89bdd669200dd477,imageClassification,coreml,Validated against source on a synthetic input using CPU.
 EX-30,microsoft/resnet-50,34c2154c194f829b11125337b98c8f5f9965ff19,imageClassification,coreml,Validated against source on a synthetic input using CPU.
 EX-31,openai/whisper-tiny.en,87c7102498dcde7456f24cfd30239ca606ed9063,speechRecognition,coreml,Greedy English only. Six decoder prefixes checked on synthetic audio. Transcript accuracy unverified.
+EX-32,Qwen/Qwen3-Embedding-0.6B,97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3,embedding,coreml,"128 tokens, 8 retrieval queries and 12 documents, source and FP32 Core ML app comparison"
+EX-33,Qwen/Qwen2.5-0.5B-Instruct,7ae557604adf67be50417f59c2c2f167def9a775,generation,coreml,"128 tokens, original and separate cache and layout packages, see PRACTICAL.md for instruction results"

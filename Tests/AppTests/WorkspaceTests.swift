@@ -164,6 +164,85 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testPretrainedRetrievalThroughApp() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_RETRIEVAL"] else {
+            throw XCTSkip("Optional managed embedding import with retained source required")
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let workspace = try makeWorkspace()
+        workspace.setLibrary(folder.deletingLastPathComponent())
+        let model = try XCTUnwrap(workspace.models.first {
+            $0.folder.lastPathComponent == folder.lastPathComponent && $0.details.task == .embedding
+                && $0.validated && $0.status == "full" && $0.hasSource
+        })
+        workspace.select(.model(model.id))
+        workspace.text = "What causes tides?"
+        let passages = ["The Moon's gravity pulls on Earth's oceans and causes tides.",
+                        "Bakers use yeast to make bread rise."]
+        var scores: [[Double]] = []
+        for engine in ["coreml", "source"] {
+            var similarities: [Double] = []
+            workspace.setLock(EngineChoice(engine: engine, policy: .cpuOnly))
+            for passage in passages {
+                workspace.comparison = passage
+                workspace.predict()
+                await workspace.work?.value
+                XCTAssertNil(workspace.error, workspace.error ?? "")
+                let report = try XCTUnwrap(workspace.report)
+                XCTAssertNil(report.fallback)
+                guard case .embedding(let vector, let similarity) = report.output else {
+                    return XCTFail("Expected a paired embedding")
+                }
+                XCTAssertFalse(vector.isEmpty)
+                XCTAssertTrue(vector.allSatisfy { $0.isFinite })
+                similarities.append(try XCTUnwrap(similarity))
+            }
+            XCTAssertGreaterThan(similarities[0], similarities[1], engine)
+            scores.append(similarities)
+        }
+        for i in passages.indices {
+            XCTAssertEqual(scores[0][i], scores[1][i], accuracy: 0.005)
+        }
+    }
+
+    @MainActor
+    func testQwenInstructThroughApp() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_QWEN_INSTRUCT"] else {
+            throw XCTSkip("Optional Qwen2.5 Instruct import with retained source required")
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let workspace = try makeWorkspace()
+        workspace.setLibrary(folder.deletingLastPathComponent())
+        let model = try XCTUnwrap(workspace.models.first {
+            $0.folder.lastPathComponent == folder.lastPathComponent && $0.details.family == "qwen2"
+                && $0.details.task == .generation && $0.validated && $0.status == "full" && $0.hasSource
+        })
+        workspace.select(.model(model.id))
+        workspace.text = """
+        <|im_start|>system
+        You are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>
+        <|im_start|>user
+        What is the capital of France? Reply with only the city name.<|im_end|>
+        <|im_start|>assistant
+
+        """
+        workspace.tokenLimit = 8
+        for engine in ["source", "coreml"] + model.extraEngines {
+            workspace.setLock(EngineChoice(engine: engine, policy: .cpuOnly))
+            workspace.predict()
+            await workspace.work?.value
+            XCTAssertNil(workspace.error, workspace.error ?? "")
+            let report = try XCTUnwrap(workspace.report)
+            XCTAssertNil(report.fallback)
+            guard case .generation(let text, _, _) = report.output else {
+                return XCTFail("Expected generated text")
+            }
+            let answer = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            XCTAssertEqual(answer.lowercased(), "paris", engine)
+        }
+    }
+
+    @MainActor
     func testPretrainedHybridAndMoEThroughApp() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRIDGE_TEST_DECODERS"] else {
             throw XCTSkip("Optional local Granite hybrid and Qwen2-MoE imports required")
