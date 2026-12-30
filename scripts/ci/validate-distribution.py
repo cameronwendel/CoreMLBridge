@@ -85,7 +85,7 @@ def main():
                    "./scripts/test.sh", "HF_HUB_OFFLINE", "contents: read"]:
         check(needle in ci, f"ci.yml includes {needle!r}")
     check("actions/upload-artifact" not in ci,
-          "ci.yml uploads no artifact (bundle-smoke discards its runner copy)")
+          "ci.yml uploads no artifact (macOS job discards its runner copy)")
     check("hardware" not in ci.lower().split("jobs:")[0] or "separate manually-dispatched" in ci,
           "ci.yml header points hardware checks at the separate workflow")
 

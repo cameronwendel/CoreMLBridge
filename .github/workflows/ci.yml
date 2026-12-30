@@ -4,7 +4,7 @@
 #
 # Mirrors the documented local path (README.md / CONTRIBUTING.md):
 #   ./scripts/setup.sh   then   ./scripts/test.sh
-#   ./scripts/build-app.sh (bundle-smoke job only, ad hoc, discard after verify)
+#   ./scripts/build-app.sh (ad hoc, discard after verification)
 #
 # Policy: Hub access is offline in every job. Package-index dependencies
 # installed by the documented setup are the only downloads; this workflow
@@ -72,29 +72,8 @@ jobs:
           echo 'uv==0.9.16 --hash=sha256:ac60c04510e4710370762c8d7f9382f269b881efacc4262e2229ef27df39441c' > "$RUNNER_TEMP/packer.txt"
           "$RUNNER_TEMP/packer/bin/python" -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/packer.txt"
           echo "$RUNNER_TEMP/packer/bin" >> "$GITHUB_PATH"
-      - name: Full documented setup (PyPI dependencies only; Hub stays offline)
-        run: ./scripts/setup.sh
-      # BRIDGE_TEST_SNAPSHOT and BRIDGE_OFFLINE_MODEL are intentionally
-      # unset: the two tests that need a real local checkpoint stay
-      # skipped-by-design (see docs/RELEASE-READINESS.md), and nothing
-      # here downloads one.
-      - name: Documented offline test composition (Python, fixtures, Swift)
-        run: ./scripts/test.sh
-      - name: Re-validate distribution definitions in the locked environment
-        run: .venv/bin/python scripts/ci/validate-distribution.py
-
-  bundle-smoke:
-    name: App bundle smoke (ad hoc local build; not a release)
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install the pinned arm64 uv executable
-        run: |
-          python3 -m venv "$RUNNER_TEMP/packer"
-          echo 'uv==0.9.16 --hash=sha256:ac60c04510e4710370762c8d7f9382f269b881efacc4262e2229ef27df39441c' > "$RUNNER_TEMP/packer.txt"
-          "$RUNNER_TEMP/packer/bin/python" -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/packer.txt"
-          echo "$RUNNER_TEMP/packer/bin" >> "$GITHUB_PATH"
+      # Keep all macOS steps on one runner. Separate jobs can leave the
+      # release build queued until the hosted runner allocation expires.
       - name: Documented app build (ad hoc signature via scripts/build-app.sh)
         run: ./scripts/build-app.sh
       - name: Verify bundle; confirm no model artifacts are bundled
@@ -110,3 +89,10 @@ jobs:
           resources="$PWD/dist/CoreMLBridge.app/Contents/Resources"
           /bin/bash "$resources/install-runtime.sh" "$resources" "$RUNNER_TEMP/Clean Install"
           codesign --verify --strict dist/CoreMLBridge.app
+      - name: Full documented setup (PyPI dependencies only; Hub stays offline)
+        run: ./scripts/setup.sh
+      # Local pretrained checkpoints are deliberately absent from CI.
+      - name: Documented offline test composition (Python, fixtures, Swift)
+        run: ./scripts/test.sh
+      - name: Re-validate distribution definitions in the locked environment
+        run: .venv/bin/python scripts/ci/validate-distribution.py
