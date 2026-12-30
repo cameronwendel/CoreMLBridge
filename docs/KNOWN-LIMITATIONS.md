@@ -1,7 +1,14 @@
 # CoreMLBridge — Known Limitations
 
-Seeded by Hermes from docs-vs-code audit at 2e74a43. Agents append;
-Hermes curates. A limitation is removed only with reproduced evidence.
+- **All compute policy.** On the M1, a MiniLM ML Program crashed inside
+  Core ML under this policy. The app probes it in a child process for
+  standard two-input text sessions. A probe failure can appear in macOS
+  crash reports. Later inputs, KV decoders and other policies are outside
+  this protection. See [performance checks](PERFORMANCE.md).
+- **Media validation.** Two one-shot workers aborted during OpenMP shared
+  memory initialization in a sandboxed run. A complete rerun passed all
+  42 calls and reproduced the scores. The intermittent startup issue is
+  still open.
 
 - ANE physical execution: UNVERIFIED. Authorized compute plan preferred
   ANE for 54/56 ViT ops (Planned). Trace tables `ane-hw-intervals` +

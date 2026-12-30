@@ -1,7 +1,46 @@
 # CoreMLBridge — Performance (observed vs predicted vs target are separate)
 
-Agent 09 owns measurements; Agent 08 owns predictions. This file keeps
-three labeled sections and never mixes them.
+## December 30 M1 checks
+
+The first full idle pass runs the validated Core ML CPU reference first
+and tries the local source next when present. A quick benchmark that
+defers source clears the previous daily completion time. A retained
+rotation cannot hide an untried source behind the previous shortlist.
+An attempted failure stays ineligible and does not force constant retries.
+Manual selections and power settings still apply.
+
+On the 128-token MiniLM ML Program import, the **All** compute policy
+repeatedly triggered a native signal 11 in Espresso during input copying.
+A standalone Swift program reproduced it. Standard text sessions now
+try one synthetic all-ones input in a disposable copy of the executable
+using the compiled model and the same policy. A failed startup, timeout,
+nonzero exit or signal disqualifies the trial. A real session still
+runs and must pass the existing output checks after a successful probe.
+Probe overhead is included in cold time. Warm predictions reuse the session.
+
+The local benchmark completed with CPU, source, CPU + GPU, and CPU +
+Neural Engine results after the isolated All trial crashed. Device plans
+for the other Core ML results preferred CPU. The probe covers the
+two-input text path only. It cannot catch every later crash, or prove
+that a specific processor was used.
+
+### Compression checks
+
+We measured the original 128-token MiniLM package and separate candidates.
+Sizes include all files in each Model.mlpackage. These are storage results.
+
+| Format | Bytes | Local quality result |
+| --- | ---: | --- |
+| Original | 89,938,813 | Validated reference |
+| INT8 | 22,881,188 | Passed, maximum synthetic error 0.0183247 |
+| Mixed | 58,036,847 | Passed, maximum synthetic error 0.015431 |
+| INT4 | — | Rejected on synthetic numerical tolerance |
+
+Both accepted copies preserved all eight fixed-text nearest neighbors
+and met the 0.99 vector cosine threshold. After each trial the SHA-256
+hashes of all ten original import files were unchanged. INT4 left no
+published candidate. This does not measure performance, energy or
+quality on user data.
 
 ## December 29 measurements and simulation
 

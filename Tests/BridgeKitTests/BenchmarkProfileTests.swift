@@ -2,6 +2,30 @@ import XCTest
 @testable import BridgeKit
 
 final class BenchmarkProfileTests: XCTestCase {
+    func testFirstFullBackgroundPassComparesSourceAfterCPUAndRotatesLater() {
+        let cpu = EngineChoice(engine: "coreml", policy: .cpuOnly)
+        let gpu = EngineChoice(engine: "coreml", policy: .cpuAndGPU)
+        let ane = EngineChoice(engine: "coreml", policy: .cpuAndNeuralEngine)
+        let extra = EngineChoice(engine: "coreml-kv", policy: .all)
+        let source = EngineChoice(engine: "source", policy: .cpuOnly)
+        let all = [cpu, gpu, ane, extra, source]
+        func order(_ rotation: Int, shortlist: [EngineChoice]? = nil) -> [EngineChoice] {
+            BenchmarkRunner.backgroundCandidates(all.map { ($0.engine, $0.policy) },
+                                                 shortlist: shortlist, rotation: rotation)
+                .map { EngineChoice(engine: $0.0, policy: $0.1) }
+        }
+        XCTAssertEqual(order(0), [cpu, source, gpu, ane, extra])
+        XCTAssertEqual(order(1), [cpu, ane, extra, source, gpu])
+        XCTAssertEqual(order(2), [cpu, extra, source, gpu, ane])
+        XCTAssertEqual(order(0, shortlist: [gpu, extra]), [cpu, gpu, extra])
+        XCTAssertEqual(order(0, shortlist: [source, gpu]), [cpu, gpu, source])
+        XCTAssertEqual(Set(order(Int.min)), Set(all))
+
+        let withoutSource = all.dropLast().map { ($0.engine, $0.policy) }
+        XCTAssertEqual(BenchmarkRunner.backgroundCandidates(withoutSource, shortlist: nil, rotation: 0)
+            .map { EngineChoice(engine: $0.0, policy: $0.1) }, Array(all.dropLast()))
+    }
+
     func testMissingReferenceCannotEstablishMismatch() {
         for validated in [false, true] {
             let result = BenchmarkResult.assessment(repeats: 3, required: 3, consistent: true,

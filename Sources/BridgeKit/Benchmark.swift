@@ -76,26 +76,8 @@ public actor BenchmarkRunner {
             candidates.removeAll { $0.0 == "coreml" && $0.1 == challenger.policy }
             candidates.insert(("coreml", challenger.policy), at: 1)
         }
-        if background, let shortlist {
-            let requested = Set(shortlist)
-            // The validated conversion was checked using CPU. Keep that
-            // reference first even if it is not one of the explored choices.
-            let reference = EngineChoice(engine: "coreml", policy: .cpuOnly)
-            candidates = candidates.filter { name, policy in
-                let choice = EngineChoice(engine: name, policy: policy)
-                return choice == reference || requested.contains(choice)
-            }
-            if let referenceIndex = candidates.firstIndex(where: { $0.0 == "coreml" && $0.1 == .cpuOnly }) {
-                let referenceCandidate = candidates.remove(at: referenceIndex)
-                candidates.insert(referenceCandidate, at: 0)
-            }
-        }
-        if background && shortlist == nil && !candidates.isEmpty {
-            let others = Array(candidates.dropFirst())
-            if !others.isEmpty {
-                let offset = ((rotation % others.count) + others.count) % others.count
-                candidates = [candidates[0]] + Array(others[offset...]) + Array(others[..<offset])
-            }
+        if background {
+            candidates = Self.backgroundCandidates(candidates, shortlist: shortlist, rotation: rotation)
         }
         var results: [BenchmarkResult] = []
         var failures: [BenchmarkFailure] = []
@@ -182,6 +164,38 @@ public actor BenchmarkRunner {
         return BenchmarkReport(results: results, failures: failures, recommended: winner,
                                workload: "\(model.details.task.rawValue), limit \(limit) · \(method)",
                                createdAt: Date())
+    }
+
+    /// The first full pass compares the source promptly after the CPU baseline.
+    /// Subsequent passes rotate the remaining choices so interrupted work does
+    /// not repeatedly favor the same challenger.
+    static func backgroundCandidates(_ candidates: [(String, ComputePolicy)],
+                                     shortlist: [EngineChoice]?, rotation: Int) -> [(String, ComputePolicy)] {
+        var ordered = candidates
+        if let shortlist {
+            let requested = Set(shortlist)
+            let reference = EngineChoice(engine: "coreml", policy: .cpuOnly)
+            ordered = ordered.filter { name, policy in
+                let choice = EngineChoice(engine: name, policy: policy)
+                return choice == reference || requested.contains(choice)
+            }
+            if let index = ordered.firstIndex(where: { $0.0 == "coreml" && $0.1 == .cpuOnly }) {
+                let reference = ordered.remove(at: index)
+                ordered.insert(reference, at: 0)
+            }
+        } else if !ordered.isEmpty {
+            var others = Array(ordered.dropFirst())
+            if !others.isEmpty {
+                let offset = ((rotation % others.count) + others.count) % others.count
+                others = Array(others[offset...]) + Array(others[..<offset])
+                if rotation == 0, let index = others.firstIndex(where: { $0.0 == "source" && $0.1 == .cpuOnly }) {
+                    let source = others.remove(at: index)
+                    others.insert(source, at: 0)
+                }
+                ordered = [ordered[0]] + others
+            }
+        }
+        return ordered
     }
 
     private static func sameOutput(_ a: TextOutput, _ b: TextOutput) -> Bool {

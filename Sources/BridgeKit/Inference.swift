@@ -85,7 +85,7 @@ public actor InferenceEngine {
             throw BridgeError("Choose logits or embedding as the output.")
         }
 
-        let session = try await load(package, policy: policy)
+        let session = try await load(package, policy: policy, textLength: inputIDs.count)
         let description = session.model.modelDescription
         let shape = [1, inputIDs.count]
         for name in ["input_ids", "attention_mask"] {
@@ -206,7 +206,7 @@ public actor InferenceEngine {
         }
     }
 
-    private func load(_ package: URL, policy: ComputePolicy) async throws -> Session {
+    private func load(_ package: URL, policy: ComputePolicy, textLength: Int? = nil) async throws -> Session {
         guard package.isFileURL, package.pathExtension.lowercased() == "mlpackage" else {
             throw BridgeError("Choose a local .mlpackage directory.")
         }
@@ -231,6 +231,10 @@ public actor InferenceEngine {
                 throw BridgeError("The model changed during compilation. Run inference again.")
             }
             compilation = compiled
+        }
+        if policy == .all, let textLength {
+            try await TextPolicyProbe.check(compiled: compiled.url, length: textLength)
+            try Task.checkCancellation()
         }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = policy.computeUnits

@@ -149,10 +149,21 @@ enum BenchmarkInput {
 }
 
 extension ModelPerformance {
+    /// A quick pass can replace an older full report and omit its source row.
+    /// Do not let a persisted rotation restrict the next idle pass to those rows.
+    /// A failed trial counts as attempted, but never as a qualified measurement.
+    func needsSourceTrial(hasSource: Bool) -> Bool {
+        guard hasSource else { return false }
+        guard let benchmark else { return true }
+        return !benchmark.results.contains { $0.engine == "source" && $0.policy == .cpuOnly }
+            && !benchmark.failures.contains { $0.engine == "source" && $0.policy == .cpuOnly }
+    }
+
     mutating func clearTimings() {
         profile.observations = []
         benchmark = nil
         lastFull = nil
+        rotation = nil
         variantBenchmarks = [:]
         attempted = [:]
         if profile.manualLock == nil && precisionPinned != true { selectedPrecision = nil }

@@ -41,6 +41,32 @@ final class AdaptiveTests: XCTestCase {
         XCTAssertNil(restored.recommendation)
     }
 
+    func testDeferredSourceGetsFullComparisonEvenWithStoredRotation() throws {
+        var state = ModelPerformance()
+        state.rotation = 3
+        XCTAssertFalse(state.needsSourceTrial(hasSource: false))
+        XCTAssertTrue(state.needsSourceTrial(hasSource: true))
+        func report(_ results: String, _ failures: String) throws -> BenchmarkReport {
+            let payload = """
+            {"results":[\(results)],"failures":[\(failures)],"workload":"embedding","createdAt":0}
+            """
+            return try JSONDecoder().decode(BenchmarkReport.self, from: Data(payload.utf8))
+        }
+        state.benchmark = try report("", "")
+        XCTAssertTrue(state.needsSourceTrial(hasSource: true))
+        state.benchmark = try report("", #"{"engine":"source","policy":"cpuOnly","message":"failed"}"#)
+        XCTAssertFalse(state.needsSourceTrial(hasSource: true))
+        XCTAssertNil(state.choice(workload: "embedding", generation: false, report: state.benchmark))
+        state.benchmark = try report("""
+            {"engine":"source","policy":"cpuOnly","coldMilliseconds":10,"warmMilliseconds":[1,2,3,4,5],
+             "medianMilliseconds":3,"plan":"","quality":"checked","qualified":true,"outputItems":1}
+            """, "")
+        XCTAssertFalse(state.needsSourceTrial(hasSource: true))
+        state.clearTimings()
+        XCTAssertNil(state.rotation)
+        XCTAssertTrue(state.needsSourceTrial(hasSource: true))
+    }
+
     func testPrecisionPinSurvivesTimingResetAndProfileReload() throws {
         var state = ModelPerformance()
         state.selectedPrecision = "int8"
@@ -62,14 +88,34 @@ final class AdaptiveTests: XCTestCase {
         }
         let model = try LocalModel(folder: URL(fileURLWithPath: path))
         let locations = Locations.current
-        let worker = Worker(interpreter: locations.python, script: locations.script)
-        let comparison = try await BenchmarkRunner().run(model: model, text: "A small bird flew across the sky.", worker: worker, background: true)
+        let interpreter = ProcessInfo.processInfo.environment["BRIDGE_TEST_RUNTIME"].map {
+            URL(fileURLWithPath: $0).appending(path: ".venv/bin/python")
+        } ?? locations.python
+        let script = ProcessInfo.processInfo.environment["BRIDGE_TEST_APP"].map {
+            URL(fileURLWithPath: $0).appending(path: "Contents/Resources/Python/worker.py")
+        } ?? locations.script
+        let worker = Worker(interpreter: interpreter, script: script)
+        let comparison = try await BenchmarkRunner().run(model: model, text: "A small bird flew across the sky.", worker: worker, background: true, progress: { message in
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+        })
         for row in comparison.results {
-            print("Offline \(row.policy.rawValue) cold \(row.coldMilliseconds) ms, repeats \(row.warmMilliseconds), plan \(row.plan)")
+            print("Offline \(row.engine) \(row.policy.rawValue) cold \(row.coldMilliseconds) ms, repeats \(row.warmMilliseconds), plan \(row.plan)")
         }
         for failure in comparison.failures { print(failure.message) }
         XCTAssertTrue(comparison.results.contains { $0.policy == .cpuOnly })
         if !model.validated { XCTAssertNil(comparison.recommended) }
+        for failure in comparison.failures where failure.policy == .all {
+            XCTAssertFalse(failure.message.contains("Cannot start All policy safety probe"))
+            XCTAssertFalse(failure.message.contains("requires the CoreMLBridge safety probe"))
+            XCTAssertFalse(comparison.results.contains { $0.engine == failure.engine && $0.policy == failure.policy })
+        }
+        if model.validated && model.hasSource && !model.components.isEmpty {
+            XCTAssertEqual(comparison.results.prefix(2).map(\.engine), ["coreml", "source"])
+            XCTAssertEqual(comparison.results.first?.policy, .cpuOnly)
+            let source = try XCTUnwrap(comparison.results.first { $0.engine == "source" })
+            XCTAssertTrue(source.qualified, source.quality)
+            XCTAssertEqual(source.warmMilliseconds.count, 5)
+        }
         let result = try await TextPipeline().run(model: model, text: "The dog chased a ball.",
             comparison: "The dog chased a ball.", policy: .cpuOnly, worker: worker)
         guard case .embedding(let vector, let similarity) = result.output else { return XCTFail("Expected embedding") }

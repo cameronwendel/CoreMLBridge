@@ -440,7 +440,8 @@ final class Workspace {
             tokenLimit: model.details.task.generates ? limit : 1, media: fixture,
             precision: original ? "original" : model.details.format,
             batchSize: WorkloadFingerprint.requestBatch(for: model.details.task)).features
-        let rotation = performance.rotation ?? 0
+        let deferredSource = full && original && performance.needsSourceTrial(hasSource: model.hasSource)
+        let rotation = deferredSource ? 0 : (performance.rotation ?? 0)
         var shortlist: [EngineChoice]?
         if full, original, !runningNow, automatic, rotation % 5 != 0,
            let prior = performance.benchmark, let winner = prior.recommended, winner.qualified,
@@ -468,7 +469,12 @@ final class Workspace {
     private func measureInitial(_ model: LocalModel, progress: @escaping ProgressUpdate) async throws {
         let result = try await benchmark(model, full: false, progress: progress)
         if let precision = performance.selectedPrecision { performance.variantBenchmarks[precision] = result }
-        else { performance.benchmark = result }
+        else {
+            performance.benchmark = result
+            if performance.needsSourceTrial(hasSource: model.hasSource) {
+                performance.lastFull = nil
+            }
+        }
         if result.recommended == nil { record("No validated winner. See the comparison details.") }
     }
 

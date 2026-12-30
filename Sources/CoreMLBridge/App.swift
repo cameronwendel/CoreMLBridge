@@ -2,7 +2,15 @@ import AppKit
 import BridgeKit
 import SwiftUI
 
-@main @MainActor
+@main
+enum BridgeEntry {
+    @MainActor static func main() {
+        if let status = TextPolicyProbe.runIfRequested() { exit(status) }
+        BridgeApp.main()
+    }
+}
+
+@MainActor
 struct BridgeApp: App {
     @State private var workspace = Workspace()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate

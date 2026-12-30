@@ -317,7 +317,7 @@ public struct Worker: Sendable {
         }
     }
 
-    fileprivate static func stop(_ process: Process) {
+    static func stop(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
@@ -326,7 +326,7 @@ public struct Worker: Sendable {
     }
 
     /// Wait for cleanup without blocking Swift's cooperative executor, including on cancellation.
-    fileprivate static func waitForExit(_ process: Process) async {
+    static func waitForExit(_ process: Process) async {
         guard process.isRunning else { return }
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
