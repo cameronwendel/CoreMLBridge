@@ -69,3 +69,27 @@ Available < Compatible < Requested < Planned < Verified < Beneficial.
 Current best ANE evidence anywhere in project: Planned. Verified
 requires attributable trace activity during a correct prediction,
 correlated against a CPU-only control (ANE-VERIFICATION.md procedure).
+
+### Initial benchmark replay with partial training data
+
+Run `python scripts/initial_routing.py` for the fixed seed or add
+`--seed 30000 --tables 100` for 100 independent synthetic tables.
+Unlike the historical exhaustive-training experiment, each training workload
+contributes only the configurations the initial benchmark would try. A
+qualified Core ML CPU reference defers source. Each held-out workload compares
+the fastest-completion recommendation with the best qualified initial choice.
+The predictor is frozen for the held-out split.
+
+The fixed seed tried 168 of 240 configurations (30% fewer). Median latency
+regret was zero and p95 was 42.55%. Across 6,000 held-out workloads the replay
+tried 15,212 of 24,000 configurations (36.62% fewer). No failed or untried
+configuration was selected and no workload lacked a recommendation.
+69 of 100 tables met the 25% p95 target. None met the 50% work target.
+With four baseline policies, testing the CPU reference and a challenger
+already consumes half the exhaustive budget. Every expansion lowers savings.
+
+These counts assume complete attempts, preclassified outcomes and a qualified
+CPU reference. They exclude time limits, background trials and manual locks.
+The generated tables contain no optional packages. The replay retains optional
+engines when supplied. This measures simulated attempts and latency regret,
+not elapsed benchmark time, power or hardware placement.
