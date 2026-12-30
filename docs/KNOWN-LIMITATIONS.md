@@ -14,7 +14,8 @@ Hermes curates. A limitation is removed only with reproduced evidence.
   batch-16 gain ~=12.7% latency — do not generalize.
 - Ingestion: single `model.safetensors` or sharded via index only;
   GGUF/MLX/quantized rejected; adapters rejected; `auto_map` rejected;
-  text path requires fast tokenizer + vocab_size; loaders limited to
+  text imports need a vocabulary size and either a fast tokenizer or a
+  supported BERT/DistilBERT WordPiece vocabulary. Loaders are limited to
   installed Transformers 4.57.3 (no Qwen3.5 implementation).
 - The text strategy registry filters duplicate attempts. ML Program traces
   and direct native export still depend on model and operator support.
@@ -29,18 +30,12 @@ Hermes curates. A limitation is removed only with reproduced evidence.
 - Docs discrepancy: README "What works" is accurate for direct adapters;
   VALIDATION.md synthetic results must not be read as pretrained
   coverage. ROADMAP/COMPATIBILITY-PLAN targets are proposals, not results.
-- **X1 (Major, Hermes-confirmed).** Unvalidated text packages publish with
-  no `status` (`Python/bridge/pipeline.py:132-135` sets `status="full"`
-  only when validated); Swift `LocalModel` defaults missing status to
-  `"legacy"` (schema 1) / `"full"` (schema 2) (`Sources/BridgeKit/Model.swift:91`),
-  so an unvalidated artifact can surface as runnable. Repro: convert a text
-  model whose saved-package comparison fails validation yet still publishes.
-  Fixed on `integration` in `35cf2e4` (P-03a): text path now always publishes
-  explicit `status` (`full`/`blocked`) and explicit `components`; paired
-  Python regressions (`test_pipeline.py`) and the Swift pairing test
-  (`ModelLibraryTests`) pass in the `00b887d` baseline. Older bundles with
-  missing status keep the Swift-default hazard. Do not wire Agent 01
-  inspection dicts into publishing without R1 guardrails.
+- **Saved model validation.** The publisher records explicit outcomes.
+  Schema 2 requires a status. Full, hybrid and migrated legacy Core ML
+  records must also carry `validated: true`. Reimport older schema-2
+  records that fail these checks. The app still reads schema-1 legacy
+  packages with a warning when validation is absent. A source alternative
+  does not count as a successful Core ML conversion.
 - **V3 (Moderate, reconciled 2026-12-28).** VALIDATION.md reported 24 Swift
   tests + 1 skipped; Hermes serialized `./scripts/test.sh` at `d4e758b`
   executed 37 Swift tests (26 BridgeKitTests + 11 AppTests), 0 failures,

@@ -1,6 +1,6 @@
 # CoreMLBridge — Compatibility Corpus (DRAFT — owner approval required)
 
-Agent 10 owns this file. Nothing below is downloaded without explicit
+See the [measured results](wave6/VALIDATION.md) and [per-checkpoint outcomes](wave6/PRETRAINED.csv) for the separate local run. This document is a planning template. Nothing below is downloaded without explicit
 owner approval of repo ID + pinned revision + file list + size. The
 machine-readable draft manifest is `docs/agents/CORPUS-10.csv`
 (40 rows, every row `approval=no`, every revision

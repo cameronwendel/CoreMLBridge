@@ -1,0 +1,63 @@
+id,repo_id,revision,task,outcome,scope
+GEN-01,openai-community/gpt2,607a30d783dfa663caf39e06633721c8d4cfcd7e,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+GEN-02,EleutherAI/gpt-neo-125m,21def0189f5705e2521767faed922f1f15e7d7db,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+GEN-03,Qwen/Qwen2.5-0.5B,060db6499f32faf8b98477b0a26969ef7d8b9987,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+GEN-04,Qwen/Qwen3-0.6B,c1899de289a04d12100db370d81485cdf75e47ca,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+GEN-05,TinyLlama/TinyLlama-1.1B-Chat-v1.0,fe8a4ea1ffedaf415f4da2f062534de366a451e6,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+GEN-06,HuggingFaceTB/SmolLM2-1.7B-Instruct,31b70e2e869a7173562077fd711b654946d38674,generation,untested,Outside this run
+GEN-07,microsoft/phi-2,810d367871c1d460086d9f82db8696f2e0a0fcd0,generation,untested,Outside this run
+GEN-08,ibm-granite/granite-3.1-2b-instruct,bbc2aed595bd38bd770263dc3ab831db9794441d,generation,untested,Outside this run
+GEN-09,EleutherAI/pythia-1.4b,fedc38a16eea3bd36a96b906d78d11d2ce18ed79,generation,untested,Outside this run
+GEN-10,mistralai/Mistral-7B-Instruct-v0.2,f34bdf28eac2f42ef39caa783a0790ca99ba9bc8,generation,untested,Exceeds 12 GB before support files
+EMB-01,sentence-transformers/all-MiniLM-L6-v2,1110a243fdf4706b3f48f1d95db1a4f5529b4d41,embedding,coreml,"128 tokens, embedding cosine within 0.005"
+EMB-02,BAAI/bge-small-en-v1.5,5c38ec7c405ec4b44b94cc5a9bb96e735b38267a,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EMB-03,intfloat/e5-small-v2,ffb93f3bd4047442299a41ebb6fa998a38507c52,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EMB-04,distilbert/distilbert-base-uncased-finetuned-sst-2-english,714eb0fa89d2f80546fda750413ed43d93601a13,classification,coreml,"Initially blocked without tokenizer.json. Standard WordPiece import, expected token IDs and masked CPU probe passed."
+EMB-05,FacebookAI/roberta-base,e2da8e2f811d1448a5b465c236feacd80ffbac7b,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EMB-06,prajjwal1/bert-tiny,6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837,embedding,untested,No standard safetensors weight file identified
+EMB-07,microsoft/deberta-v3-small,a36c739020e01763fe789b4b85e2df55d6180012,embedding,untested,No standard safetensors weight file identified
+EMB-08,answerdotai/ModernBERT-base,8949b909ec900327062f0ebf497f51aef5e6f0c8,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+VIS-01,google/vit-base-patch16-224,3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3,imageClassification,coreml,"Generated image, top label matched"
+VIS-02,google/vit-small-patch16-224,,imageClassification,untested,Access unresolved
+VIS-03,facebook/deit-base-patch16-224,fb2c78a54a5637dec350432794f7b93e31f910c9,imageClassification,untested,No standard safetensors weight file identified
+VIS-04,microsoft/resnet-18,65a5785d9156231087c481e0c7dd33a5ff6f7e3e,imageClassification,coreml,Validated against source on a synthetic input using CPU.
+VIS-05,microsoft/swin-tiny-patch4-window7-224,d00d478bfaf1f417d34a1186673ad4b4be264c51,imageClassification,coreml,Validated against source on a synthetic input using CPU.
+VIS-06,facebook/convnext-tiny-224,6166b7613034066690a621d8bf25ffdf181a34f0,imageClassification,untested,No standard safetensors weight file identified
+AUD-01,openai/whisper-tiny,169d4a4341b33bc18d8881c4b69c2e104e1cc0af,speechRecognition,coreml,"Silence, same incorrect transcript on both paths"
+AUD-02,openai/whisper-base,e37978b90ca9030d5170a5c07aadb050351a65bb,speechRecognition,coreml,Greedy English only. Six decoder prefixes checked on synthetic audio. Transcript accuracy unverified.
+AUD-03,facebook/wav2vec2-base-960h,22aad52d435eb6dbaf354bdad9b0da84ce7d6156,audioClassification,untested,Outside this run
+AUD-04,microsoft/wavlm-base,efa81aae7ff777e464159e0f877d54eac5b84f81,audioClassification,untested,No standard safetensors weight file identified
+AUD-05,facebook/mms-300m,4ee317ce793c53dbc041fc4376c7558292dd38dc,speechRecognition,untested,No standard safetensors weight file identified
+MULTI-01,Qwen/Qwen3.5-0.8B,2fc06364715b967f1860aea9cf38778875588b17,imageText_generation,untested,No standard safetensors weight file identified
+MULTI-02,openai/clip-vit-base-patch32,3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268,imageText,untested,No standard safetensors weight file identified
+MULTI-03,Qwen/Qwen2.5-VL-3B-Instruct,66285546d2b821cf421d4f5eb2576359d3770cd3,imageText_generation,untested,Outside this run
+MULTI-04,google/gemma-3-1b-it,dcc83ea841ab6100d6b47a070329e1ba4cf78752,imageText_generation,untested,Access restricted
+MULTI-05,HuggingFaceTB/SmolVLM-500M-Instruct,753c1752602b5e739af7a7fa6947a635051897a3,imageText_generation,untested,Outside this run
+HYB-01,ibm-granite/granite-4.0-h-tiny,791e0d3d28c86e106c9b6e0b4cecdee0375b6124,generation,untested,Exceeds 12 GB before support files
+HYB-02,allenai/OLMoE-1B-7B-0924,6d84c48581ece794365f2b8e9cfb043c68ade9c5,generation,untested,Exceeds 12 GB before support files
+HYB-03,state-spaces/mamba-370m,b6c47221dc4908532cc9773d469d6b8cbe3f0762,generation,untested,No standard safetensors weight file identified
+HYB-04,openai/gpt-oss-20b,6cee5e81ee83917806bbde320786a8fb61efebee,generation,untested,Exceeds 12 GB before support files
+HYB-05,bigcode/starcoder2-3b,733247c55e3f73af49ce8e9c7949bf14af205928,generation,untested,Exceeds 12 GB before support files
+HYB-06,tiiuae/Falcon-H1-0.5B-Base,59fb76e8c5d3fc7441b062be638e1ba0afd5c687,generation,alternative,"Core ML conversion failed: ValueError: axis should be in the range [-1, 4]"
+PRE-01,laion/CLIP-ViT-B-32-laion2B-s34B-b79K,1a25a446712ba5ee05982a381eed697ef9b435cf,imageText,coreml,"Generated image and text, cosine 0.41594 vs 0.41611"
+PRE-02,distilbert/distilgpt2,2290a62682d06624634c1f46a6ad5be0f47f38aa,generation,coreml,"16 positions, 3 four-token continuations with explicit cache"
+PRE-03,state-spaces/mamba-130m-hf,1e76775f628fbf1350fbe4dbb3d971ba64af25a1,generation,coreml,"8 positions, FP16 failed, FP32 passed 3 four-token continuations"
+PRE-04,ibm-granite/granite-4.0-h-350m,3b17b717b8f2f5d305b0a92c1491e239aeda19c8,generation,coreml,"8 positions, 3 four-token continuations"
+PRE-05,artorialabs/MiniIndo-1B-A100M-MoE,097cc47593a530f94812031348b4f965fdc90324,generation,coreml,"8 positions, 3 four-token continuations"
+EX-01,HuggingFaceTB/SmolLM2-135M,93efa2f097d58c2a74874c7e644dbc9b0cee75a2,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-02,HuggingFaceTB/SmolLM2-135M-Instruct,12fd25f77366fa6b3b4b768ec3050bf629380bac,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-04,HuggingFaceTB/SmolLM-135M-Instruct,b5f4b394abe60fe0e4d666139e57bfce520302a9,generation,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-07,sentence-transformers/paraphrase-MiniLM-L3-v2,4ca70771034acceecb2e72475f72050fcdde4ddc,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-08,sentence-transformers/paraphrase-MiniLM-L6-v2,c9a2bfebc254878aee8c3aca9e6844d5bbb102d1,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-09,sentence-transformers/all-MiniLM-L12-v2,a50ef00143b4d5391434df20ae11632588ac25be,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-10,sentence-transformers/multi-qa-MiniLM-L6-cos-v1,b207367332321f8e44f96e224ef15bc607f4dbf0,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-11,sentence-transformers/multi-qa-MiniLM-L6-dot-v1,4151c507ffb0f2fcd311cf431f54b5fc7d097851,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-12,sentence-transformers/msmarco-MiniLM-L6-cos-v5,14ca9be4bbcf1402eac0f43a2e2ccb6e0f994ba3,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-14,cross-encoder/nli-MiniLM2-L6-H768,b95119ce93d3e065de6214e38cd4a97b0f2f2c6d,classification,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-23,ibm-granite/granite-embedding-30m-english,9b5b096411652ec1189c68fcfb90d0a82c5b45af,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-24,BAAI/bge-small-en,2275a7bdee235e9b4f01fa73aa60d3311983cfea,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-25,Snowflake/snowflake-arctic-embed-xs,d8c86521100d3556476a063fc2342036d45c106f,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-26,Snowflake/snowflake-arctic-embed-s,e596f507467533e48a2e17c007f0e1dacc837b33,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
+EX-29,microsoft/resnet-34,4d180fbdc81b4d5d4eaa86ab89bdd669200dd477,imageClassification,coreml,Validated against source on a synthetic input using CPU.
+EX-30,microsoft/resnet-50,34c2154c194f829b11125337b98c8f5f9965ff19,imageClassification,coreml,Validated against source on a synthetic input using CPU.
+EX-31,openai/whisper-tiny.en,87c7102498dcde7456f24cfd30239ca606ed9063,speechRecognition,coreml,Greedy English only. Six decoder prefixes checked on synthetic audio. Transcript accuracy unverified.

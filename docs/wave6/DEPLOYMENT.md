@@ -81,6 +81,21 @@ Whisper tiny and ViT matched their source and original package on silence and
 a two-color image respectively. These probes check parity only. Whisper
 produced “you” on silence in all three paths.
 
+## MiniLM compression check
+
+The 32-token MiniLM import started at 89,643,700 bytes for the original
+ML Program package. The converter checked eight synthetic numerical
+inputs and the top retrieval match on eight text cases against the source.
+
+| Weights | Package bytes | Max absolute error | Outcome |
+| --- | ---: | ---: | --- |
+| INT8 | 22,807,256 | 0.015756 | All eight retrieval matches preserved |
+| Mixed | 57,852,323 | 0.0137943 | All eight retrieval matches preserved |
+| INT4 | No published package | Above tolerance | Rejected before retrieval checks |
+
+Package sizes exclude the source snapshot and tokenizer. This check did
+not measure speed, energy use or quality on an external retrieval dataset.
+
 ## Reproduce with local checkpoints
 
 Use the app-managed generation folder containing `bridge.json` and `source/`.

@@ -15,7 +15,55 @@ skipped the optional MiniLM snapshot test. That test subsequently passed
 separately with the pinned snapshot below. The previously reported combined
 runner stall did not recur in the final run.
 
-## Pretrained smoke checks on Apple M1
+## Pretrained coverage on Apple M1
+
+The [checkpoint matrix](PRETRAINED.csv) lists the 40 proposed models first,
+then 22 additional public checkpoints. Each checkpoint counts once. An
+`untested` row may have a metadata revision without downloaded weights.
+The public proposal and its approval flags remain unchanged.
+
+| Group | Validated Core ML | Source only | Untested | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Proposed corpus | 16 | 1 | 23 | 40 |
+| Additional checkpoints | 22 | 0 | 0 | 22 |
+
+The initial eight checks appear below and in [deployment checks](DEPLOYMENT.md).
+The additional 31 ran serially with public, revision-pinned safetensors
+and supporting data. File hashes matched Hub metadata. Selected files
+totaled 11,673,156,924 bytes including the failed DistilBERT attempt and
+its retry. This excludes API responses and transport overhead. Each
+temporary snapshot and converted package was removed after the check.
+Repository code was disabled.
+
+The worker inspected the snapshot and tried automatic conversion with
+optional variants disabled. Text used a fixed length of eight and compared
+a saved package with a source trace on a masked synthetic input. Vision
+used a generated probe. Whisper checked decoder prefixes on synthetic
+audio. These checks cover conversion and narrow CPU parity. They do not
+measure model quality, long context, acceleration, or the full Swift UI
+for each checkpoint. The test set was selected for file format, availability
+and size. It cannot estimate compatibility across the Hub.
+
+- DistilBERT SST-2 initially failed inspection without `tokenizer.json`.
+  The retry used the checkpoint's own standard WordPiece vocabulary and
+  tokenizer settings. The generated tokenizer encoded “This movie is
+  excellent!” as `[101, 2023, 3185, 2003, 6581, 999, 102]`.
+- Falcon H1 failed Core ML conversion with an axis-range error. A source
+  probe ran before the app published an `alternative` record. It does not
+  count toward the 38 validated Core ML results.
+- The results span multiple builds. The initial 25-model sweep used
+  `4be27ca`. Follow-ups used the WordPiece work and subsequent validation
+  changes. Earlier checkpoints have not all been rerun under the later
+  stricter output-shape check.
+
+To repeat one conversion on an existing local snapshot, build the app and
+run `.venv/bin/python scripts/check-snapshot.py "$SNAPSHOT"` from the repo
+root. Use the revision shown in the matrix. The script does not fetch or
+verify the revision. It uses temporary storage and exits unsuccessfully on
+fallback, blocked output, or missing validation. The initial eight checks
+have additional instructions below and in the deployment notes.
+
+## First four pretrained checks on Apple M1
 
 Only public safetensors and supporting data files were used. No repository
 code was loaded. The four snapshots totaled 1,202,140,141 bytes. Weight
