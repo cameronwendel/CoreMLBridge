@@ -127,3 +127,52 @@ The parity flag fails on any changed token. A low task score never becomes
 a conversion failure by itself. Review the per-case task scores before
 choosing a model. For a checkpoint that needs its own chat template,
 supply a matching local snapshot via `--tokenizer-dir`.
+
+## Images and speech
+
+The December 30 M1 follow-up used the existing public checkpoints in
+[PRETRAINED.csv](PRETRAINED.csv). We scored 42 calls through the offline
+Python worker, split evenly between PyTorch CPU and Core ML CPU. Each model
+was imported from its local snapshot with automatic task detection, context
+32 and optional variants off. All three imports reported full conversion.
+
+| Task | Pinned checkpoint | Results |
+| --- | --- | --- |
+| Image and caption retrieval | laion/CLIP-ViT-B-32-laion2B-s34B-b79K | Each engine matched 4/4 captions to images and 4/4 images to captions. Maximum absolute cosine difference across the 16 pairs was 0.00047. |
+| Image classification | google/vit-base-patch16-224 | Both engines classified the cat and coffee photos as Egyptian cat and espresso. Maximum absolute logit differences were 0.06519 and 0.01767 respectively. |
+| English transcription | openai/whisper-tiny | Both engines transcribed three synthesized sentences with zero normalized word errors. The previous hallucination on silence remains a limitation. |
+
+These are small functional checks. The speech samples use one synthetic
+voice in quiet conditions. No human-recorded speech, accents or noise
+conditions were evaluated. CLIP compares two projections and does not
+generate captions. Two worker invocations aborted during OpenMP shared
+memory initialization in the first collection. We reran the missing calls
+before scoring the completed set.
+
+### Reproduce the media checks
+
+Copy [media-cases.json](media-cases.json) into a scratch directory. Put
+the four named scikit-image sample photos alongside it. The case file
+lists the captions, acceptable ImageNet labels and English transcripts.
+For the measured speech fixtures we used eSpeak NG and macOS afconvert.
+For each sentence, substitute the matching output filename and text.
+
+```bash
+espeak-ng -s 145 -v en-us -w raw.wav 'The quick brown fox jumps over the lazy dog.'
+afconvert -f WAVE -d LEI16@16000 -c 1 raw.wav utterance-0.wav
+```
+
+Run from the repository in the managed runtime. Set each model variable
+to a managed folder with its retained source and validated packages.
+
+```bash
+python scripts/check-media-tasks.py --cases "$CASES" \
+  --clip "$CLIP" --vit "$VIT" --whisper "$WHISPER"
+```
+
+The diagnostic checks the reported routes, strict top-1 retrieval in both
+directions, cosine difference up to 0.01, classification label agreement and
+elementwise logit tolerance of 0.1 plus 5% of the absolute source value.
+For each utterance, normalized word error rate must be at most 30% against
+the reference and 10% between engines. Empty or potentially truncated
+transcripts fail. Images, audio and model weights stay outside the repository.

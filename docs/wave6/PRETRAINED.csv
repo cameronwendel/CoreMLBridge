@@ -17,13 +17,13 @@ EMB-05,FacebookAI/roberta-base,e2da8e2f811d1448a5b465c236feacd80ffbac7b,embeddin
 EMB-06,prajjwal1/bert-tiny,6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837,embedding,untested,No standard safetensors weight file identified
 EMB-07,microsoft/deberta-v3-small,a36c739020e01763fe789b4b85e2df55d6180012,embedding,untested,No standard safetensors weight file identified
 EMB-08,answerdotai/ModernBERT-base,8949b909ec900327062f0ebf497f51aef5e6f0c8,embedding,coreml,Saved package compared with source on a masked synthetic input using CPU.
-VIS-01,google/vit-base-patch16-224,3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3,imageClassification,coreml,"Generated image, top label matched"
+VIS-01,google/vit-base-patch16-224,3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3,imageClassification,coreml,"Two photographs, both labels and logit checks passed"
 VIS-02,google/vit-small-patch16-224,,imageClassification,untested,Access unresolved
 VIS-03,facebook/deit-base-patch16-224,fb2c78a54a5637dec350432794f7b93e31f910c9,imageClassification,untested,No standard safetensors weight file identified
 VIS-04,microsoft/resnet-18,65a5785d9156231087c481e0c7dd33a5ff6f7e3e,imageClassification,coreml,Validated against source on a synthetic input using CPU.
 VIS-05,microsoft/swin-tiny-patch4-window7-224,d00d478bfaf1f417d34a1186673ad4b4be264c51,imageClassification,coreml,Validated against source on a synthetic input using CPU.
 VIS-06,facebook/convnext-tiny-224,6166b7613034066690a621d8bf25ffdf181a34f0,imageClassification,untested,No standard safetensors weight file identified
-AUD-01,openai/whisper-tiny,169d4a4341b33bc18d8881c4b69c2e104e1cc0af,speechRecognition,coreml,"Silence, same incorrect transcript on both paths"
+AUD-01,openai/whisper-tiny,169d4a4341b33bc18d8881c4b69c2e104e1cc0af,speechRecognition,coreml,"Three synthesized sentences, normalized WER 0 on both paths. Earlier silence hallucination remains"
 AUD-02,openai/whisper-base,e37978b90ca9030d5170a5c07aadb050351a65bb,speechRecognition,coreml,Greedy English only. Six decoder prefixes checked on synthetic audio. Transcript accuracy unverified.
 AUD-03,facebook/wav2vec2-base-960h,22aad52d435eb6dbaf354bdad9b0da84ce7d6156,audioClassification,untested,Outside this run
 AUD-04,microsoft/wavlm-base,efa81aae7ff777e464159e0f877d54eac5b84f81,audioClassification,untested,No standard safetensors weight file identified
@@ -39,7 +39,7 @@ HYB-03,state-spaces/mamba-370m,b6c47221dc4908532cc9773d469d6b8cbe3f0762,generati
 HYB-04,openai/gpt-oss-20b,6cee5e81ee83917806bbde320786a8fb61efebee,generation,untested,Exceeds 12 GB before support files
 HYB-05,bigcode/starcoder2-3b,733247c55e3f73af49ce8e9c7949bf14af205928,generation,untested,Exceeds 12 GB before support files
 HYB-06,tiiuae/Falcon-H1-0.5B-Base,59fb76e8c5d3fc7441b062be638e1ba0afd5c687,generation,coreml,Initially source only. Fixed-context retry matched 4 prefix probes and 3 four-token continuations on CPU.
-PRE-01,laion/CLIP-ViT-B-32-laion2B-s34B-b79K,1a25a446712ba5ee05982a381eed697ef9b435cf,imageText,coreml,"Generated image and text, cosine 0.41594 vs 0.41611"
+PRE-01,laion/CLIP-ViT-B-32-laion2B-s34B-b79K,1a25a446712ba5ee05982a381eed697ef9b435cf,imageText,coreml,"Four photographs and captions, all top-1 matches both directions, maximum cosine delta 0.00047"
 PRE-02,distilbert/distilgpt2,2290a62682d06624634c1f46a6ad5be0f47f38aa,generation,coreml,"16 positions, 3 four-token continuations with explicit cache"
 PRE-03,state-spaces/mamba-130m-hf,1e76775f628fbf1350fbe4dbb3d971ba64af25a1,generation,coreml,"8 positions, FP16 failed, FP32 passed 3 four-token continuations"
 PRE-04,ibm-granite/granite-4.0-h-350m,3b17b717b8f2f5d305b0a92c1491e239aeda19c8,generation,coreml,"8 positions, 3 four-token continuations"

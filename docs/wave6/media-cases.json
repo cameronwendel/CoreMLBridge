@@ -1,0 +1,52 @@
+{
+  "clip": [
+    {
+      "image": "chelsea.png",
+      "caption": "a tabby cat looking at the camera"
+    },
+    {
+      "image": "coffee.png",
+      "caption": "a cup of coffee on a table"
+    },
+    {
+      "image": "rocket.jpg",
+      "caption": "a rocket taking off into the sky"
+    },
+    {
+      "image": "astronaut.png",
+      "caption": "a portrait of an astronaut in a space suit"
+    }
+  ],
+  "vit": [
+    {
+      "image": "chelsea.png",
+      "labels": [
+        "tabby, tabby cat",
+        "tiger cat",
+        "Egyptian cat"
+      ]
+    },
+    {
+      "image": "coffee.png",
+      "labels": [
+        "coffee mug",
+        "espresso",
+        "cup"
+      ]
+    }
+  ],
+  "whisper": [
+    {
+      "audio": "utterance-0.wav",
+      "transcript": "The quick brown fox jumps over the lazy dog."
+    },
+    {
+      "audio": "utterance-1.wav",
+      "transcript": "Please close the door before you leave the room."
+    },
+    {
+      "audio": "utterance-2.wav",
+      "transcript": "We need to finish the report by Friday."
+    }
+  ]
+}
