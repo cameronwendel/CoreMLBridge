@@ -65,7 +65,7 @@ def _effective_auto_precision(task, family):
     (D-NR1): for BERT/RoBERTa, FP32-auto followed by an FP32 retry are the
     same effective plan (identical cps1 identity once resolved)."""
     if task == "generation":
-        return "float32" if family in ("granitemoehybrid", "qwen2_moe") else "float16"
+        return "float32" if family in ("granitemoehybrid", "qwen2_moe", "falcon_h1") else "float16"
     return "float32" if family in ("bert", "roberta") else "float16"
 
 

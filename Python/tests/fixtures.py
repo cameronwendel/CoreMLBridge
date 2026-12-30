@@ -14,10 +14,10 @@ from test_encoders import _tiny_classifier
 
 def generate(root):
     cases = []
-    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral", "mamba", "jamba", "qwen2_moe", "granitemoehybrid"):
+    for family in ("bert", "distilbert", "roberta", "gpt2", "llama", "qwen2", "qwen3", "granite", "mistral", "mamba", "jamba", "qwen2_moe", "granitemoehybrid", "falcon_h1"):
         snapshot = root / family
         classifier = family in ("bert", "distilbert", "roberta")
-        factory = _tiny if family in ("mamba", "jamba", "qwen2_moe", "granitemoehybrid") else (
+        factory = _tiny if family in ("mamba", "jamba", "qwen2_moe", "granitemoehybrid", "falcon_h1") else (
             _tiny_classifier if classifier else _tiny_decoder)
         model = factory(family, snapshot)
         if family == "distilbert":

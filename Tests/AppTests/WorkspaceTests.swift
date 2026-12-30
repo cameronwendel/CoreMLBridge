@@ -208,7 +208,7 @@ final class WorkspaceTests: XCTestCase {
             FileHandle.standardError.write(Data("Testing app import and inference for \(item.family)\n".utf8))
             workspace.useFolder(root.appending(path: item.family))
             workspace.source.length = 8
-            let advanced = ["mamba", "jamba", "qwen2_moe", "granitemoehybrid"].contains(item.family)
+            let advanced = ["mamba", "jamba", "qwen2_moe", "granitemoehybrid", "falcon_h1"].contains(item.family)
             workspace.source.exporter = advanced ? "auto" : "direct"
             workspace.inspect()
             await workspace.work?.value

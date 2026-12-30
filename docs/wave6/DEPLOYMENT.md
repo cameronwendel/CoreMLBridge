@@ -37,6 +37,14 @@ A manual run or benchmark must surface a failure without crediting a fallback.
 - Granite hybrid supports one state group, no routed experts and up to
   256 positions. The implementation expresses zero-state Mamba2 recurrence
   using causal matrix products and retains the attention blocks.
+  Falcon H1 shares this fixed-context recurrence, with its own input and
+  channel scales and gated normalization. Its exporter accepts a single
+  state group and at most 256 positions. Other configurations route to
+  the source runtime when supported. A generated two-layer model matched
+  independent unmodified source predictions at prefix lengths one, three
+  and four with gated RMS normalization disabled and with both gate orders
+  enabled. The first pretrained Falcon H1 import used the source fallback
+  before this change. See [pretrained results](VALIDATION.md).
   Jamba testing used generated fixtures. Qwen3.5 and the larger Granite
   expert models remain unverified.
 

@@ -6,11 +6,12 @@ trades compute for a static graph; the bounded expert count avoids runaway work.
 import json
 from pathlib import Path
 
-SUPPORTED_MODELS = ("mamba", "jamba", "qwen2_moe", "granitemoehybrid")
+SUPPORTED_MODELS = ("mamba", "jamba", "qwen2_moe", "granitemoehybrid", "falcon_h1")
 _MAX_EXPERTS = 8
 _MAX_TOTAL_EXPERTS = 32
 _HEADS = {"mamba": "MambaForCausalLM", "jamba": "JambaForCausalLM",
-          "qwen2_moe": "Qwen2MoeForCausalLM", "granitemoehybrid": "GraniteMoeHybridForCausalLM"}
+          "qwen2_moe": "Qwen2MoeForCausalLM", "granitemoehybrid": "GraniteMoeHybridForCausalLM",
+          "falcon_h1": "FalconH1ForCausalLM"}
 
 
 def validate_config(raw, task, length):
@@ -30,6 +31,9 @@ def validate_config(raw, task, length):
     if family == "granitemoehybrid":
         if raw.get("num_local_experts", 0) != 0 or raw.get("mamba_n_groups", 1) != 1 or length > 256:
             raise ValueError("Granite hybrid export requires a single state group, no routed experts and at most 256 tokens.")
+    elif family == "falcon_h1":
+        if raw.get("mamba_n_groups", 1) != 1 or length > 256:
+            raise ValueError("Falcon H1 hybrid export requires a single state group and at most 256 tokens.")
     elif family != "mamba":
         experts = raw.get("num_experts", 16 if family == "jamba" else 60)
         layers = raw.get("num_hidden_layers", 32 if family == "jamba" else 24)
@@ -130,7 +134,7 @@ def _lower_experts(model):
                 setattr(layer, name, DenseExperts(block))
 
 
-def _lower_granite(model, length):
+def _lower_mamba2(model, length, *, falcon):
     """Evaluate the zero-state Mamba2 recurrence as a causal matrix product.
 
     For output i, input j contributes C_i B_j times exp(sum(A dt) over
@@ -147,7 +151,11 @@ def _lower_granite(model, length):
 
         def forward(self, hidden_states, **kwargs):
             m = self.mixer
-            gate, conv, dt = m.in_proj(hidden_states).split(
+            # Falcon scales both the input and each projected SSM channel.
+            # Its decoder layer handles the output multiplier after this call.
+            projected = (m.in_proj(hidden_states * m.ssm_in_multiplier) * m.mup_vector
+                         if falcon else m.in_proj(hidden_states))
+            gate, conv, dt = projected.split(
                 [m.intermediate_size, m.conv_dim, m.num_heads], dim=-1)
             mixed = m.act(m.conv1d(conv.transpose(1, 2))[:, :, :length].transpose(1, 2))
             x, b, c = mixed.split([m.intermediate_size, m.ssm_state_size, m.ssm_state_size], dim=-1)
@@ -162,7 +170,9 @@ def _lower_granite(model, length):
             y = (decay * coupling) @ (x * dt.transpose(1, 2).unsqueeze(-1))
             y = y + x * m.D.reshape(1, -1, 1, 1)
             y = y.transpose(1, 2).reshape(1, length, m.intermediate_size)
-            return m.out_proj(m.norm(y, gate))
+            gated = (y * torch.nn.functional.silu(gate)
+                     if falcon and not m.mamba_rms_norm else m.norm(y, gate))
+            return m.out_proj(gated)
 
     for layer in model.model.layers:
         if layer.mamba is not None:
@@ -210,8 +220,8 @@ def _trace(snapshot: Path, task, length, progress):
             expected = model(input_ids=example_ids[:, :n], attention_mask=mask[:, :n],
                              use_cache=False, return_dict=True).logits[:, -1]
             examples.append((example_ids, mask, expected))
-        if raw["model_type"] == "granitemoehybrid":
-            _lower_granite(model, length)
+        if raw["model_type"] in ("granitemoehybrid", "falcon_h1"):
+            _lower_mamba2(model, length, falcon=raw["model_type"] == "falcon_h1")
         elif _packed_experts(raw, length):
             _lower_routed(model)
         elif raw["model_type"] != "mamba":
@@ -262,7 +272,7 @@ def _validate_saved(snapshot, package, task, length, progress):
 def convert(snapshot, dest, task, length, progress, precision=None):
     if precision is None:
         family = json.loads((snapshot / "config.json").read_text())["model_type"]
-        precision = "float32" if family in ("granitemoehybrid", "qwen2_moe") else "float16"
+        precision = "float32" if family in ("granitemoehybrid", "qwen2_moe", "falcon_h1") else "float16"
     import coremltools as ct
     import numpy as np
     traced, eos = _trace(snapshot, task, length, progress)

@@ -11,6 +11,7 @@ import torch
 import coremltools as ct
 from transformers import (MambaConfig, MambaForCausalLM, JambaConfig, JambaForCausalLM,
                           Qwen2MoeConfig, Qwen2MoeForCausalLM)
+from transformers import FalconH1Config, FalconH1ForCausalLM
 from transformers import GraniteMoeHybridConfig, GraniteMoeHybridForCausalLM
 from bridge import architectures
 
@@ -24,6 +25,10 @@ def models():
              layer_types=["mamba", "attention"], mamba_n_heads=2, mamba_d_head=4,
              mamba_expand=1, mamba_d_state=4, mamba_n_groups=1, mamba_chunk_size=8,
              position_embedding_type="nope"), GraniteMoeHybridForCausalLM),
+        (FalconH1Config(**common, intermediate_size=16, num_attention_heads=2,
+             num_key_value_heads=1, mamba_d_ssm=8, mamba_n_heads=2, mamba_d_head=4,
+             mamba_n_groups=1, mamba_d_state=4, mamba_chunk_size=8, mamba_rms_norm=False,
+             ssm_in_multiplier=1.25, ssm_out_multiplier=0.2357), FalconH1ForCausalLM),
         (MambaConfig(**common, state_size=4, conv_kernel=2, expand=1), MambaForCausalLM),
         (JambaConfig(**common, intermediate_size=16, num_attention_heads=2,
                      num_key_value_heads=2, num_experts=2, num_experts_per_tok=1,
