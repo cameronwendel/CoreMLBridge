@@ -1,17 +1,20 @@
-# CoreMLBridge — Third-Party License Inventory
+# CoreMLBridge third-party inventory
 
-Seeded by Agent 12 from `LICENSE`, `pyproject.toml`, `uv.lock`, and
-`Package.swift` at commit `ba09952d4b6604fcad6c42687cb288ed437138a8`.
-Hermes/owner must verify every "candidate" license below against the
-package's own license text/metadata before any release ships; publishing
-or redistributing anything on the strength of an unverified entry is a
-release blocker, not a paperwork shortcut.
+## Scope and evidence
 
-## Status legend
+The December 30, 2026 check compared the managed arm64 macOS runtime
+with `uv.lock`. Its 10 direct and 24 transitive Python distributions
+matched the exact locked versions, with no extra distributions. The
+virtual project entry is excluded. The check also matched 45 installed
+license, copyright or notice files against their local wheel RECORD
+digests. This is an offline consistency check. RECORD is supplied by the
+same installation, so this check does not independently authenticate it.
 
-- **VERIFIED-IN-REPO** — license text was read from a file in this repository in this slice.
-- **CANDIDATE-UNVERIFIED** — an SPDX-style guess recorded to focus the verification pass. It was **not** checked against package metadata in this slice (no downloads were permitted), so treat it as unconfirmed.
-- **UNVERIFIED** — no license asserted at all yet.
+The table gives the package's declared license expression, short legacy
+license field or license classifier, in that order. Generic labels are
+preserved. The counts cover filenames beginning with LICENSE, LICENCE,
+COPYING or NOTICE, followed by a separator or the end of the name.
+A count of zero means no matching file was found in this installation.
 
 ## This project
 
@@ -26,90 +29,76 @@ artifacts, and `README.md` states that weights have their own licenses.
 Anyone exporting or sharing a converted model must review the source
 checkpoint's license separately.
 
-## Direct Python dependencies (`pyproject.toml`)
+## What ships
 
-Base group (installed by every `scripts/setup.sh` mode):
+The application contains the Swift executable, the Python worker sources,
+the lock and project files, installation scripts, and the arm64 `uv`
+executable. The build checks for `uv` 0.9.16 and copies
+[its MIT notice](../scripts/licenses/uv-MIT.txt) to `uv-LICENSE-MIT.txt`
+alongside the project's own LICENSE. The Python environment is installed
+separately. `Package.swift` declares no external Swift package dependencies.
 
-| Package | Pinned in `pyproject.toml` | Locked in `uv.lock` | Candidate license | Status |
-|---|---|---|---|---|
-| huggingface-hub | `==0.36.0` | 0.36.0 | Apache-2.0 | CANDIDATE-UNVERIFIED |
-| ml-dtypes | `==0.5.4` | 0.5.4 | BSD-3-Clause | CANDIDATE-UNVERIFIED |
-| numpy | `==1.26.4` | 1.26.4 | BSD-3-Clause | CANDIDATE-UNVERIFIED |
-| safetensors | `==0.7.0` | 0.7.0 | Apache-2.0 | CANDIDATE-UNVERIFIED |
-| tokenizers | `==0.22.2` | 0.22.2 | Apache-2.0 | CANDIDATE-UNVERIFIED |
+## Managed Python environment
 
-Converter group (`--no-group converter` in `scripts/setup.sh --direct` omits this group):
+| Distribution | Version | Dependency | Declared license | Notice files checked |
+| --- | --- | --- | --- | ---: |
+| attrs | 26.1.0 | Transitive | MIT | 1 |
+| cattrs | 26.2.1 | Transitive | MIT | 1 |
+| certifi | 2026.11.20 | Transitive | MPL-2.0 | 1 |
+| cffi | 2.1.1 | Transitive | MIT-0 | 1 |
+| charset-normalizer | 3.5.3 | Transitive | MIT | 1 |
+| coremltools | 9.0 | Direct | BSD | 2 |
+| filelock | 4.7.0 | Transitive | MIT | 1 |
+| fsspec | 2026.9.0 | Transitive | BSD-3-Clause | 1 |
+| hf-xet | 1.8.2 | Transitive | Apache-2.0 | 1 |
+| huggingface-hub | 0.36.0 | Direct | Apache | 1 |
+| idna | 3.22 | Transitive | BSD-3-Clause | 1 |
+| jinja2 | 3.1.6 | Transitive | BSD License | 1 |
+| markupsafe | 3.0.4 | Transitive | BSD-3-Clause | 1 |
+| ml-dtypes | 0.5.4 | Direct | Apache-2.0 | 2 |
+| mpmath | 1.3.0 | Transitive | BSD | 1 |
+| networkx | 3.6.1 | Transitive | BSD-3-Clause | 1 |
+| numpy | 1.26.4 | Direct | BSD License | 4 |
+| packaging | 26.4 | Transitive | Apache-2.0 OR BSD-2-Clause | 3 |
+| pillow | 11.3.0 | Direct | MIT-CMU | 1 |
+| protobuf | 7.37.1 | Transitive | BSD-3-Clause | 1 |
+| pyaml | 26.7.0 | Transitive | WTFPL | 1 |
+| pycparser | 3.12 | Transitive | BSD-3-Clause | 1 |
+| pyyaml | 6.0.5 | Transitive | MIT | 1 |
+| regex | 2026.12.31 | Transitive | Apache-2.0 AND CNRI-Python | 1 |
+| requests | 2.34.2 | Transitive | Apache-2.0 | 2 |
+| safetensors | 0.7.0 | Direct | Apache Software License | 1 |
+| soundfile | 0.14.0 | Direct | BSD 3-Clause License | 3 |
+| sympy | 1.13.1 | Transitive | BSD | 2 |
+| tokenizers | 0.22.2 | Direct | Apache Software License | 0 |
+| torch | 2.5.1 | Direct | BSD-3-Clause | 2 |
+| tqdm | 4.70.2 | Transitive | MPL-2.0 AND MIT | 1 |
+| transformers | 4.57.3 | Direct | Apache 2.0 License | 1 |
+| typing-extensions | 4.16.0 | Transitive | PSF-2.0 | 1 |
+| urllib3 | 2.8.1 | Transitive | MIT | 1 |
 
-| Package | Constraint in `pyproject.toml` | Locked in `uv.lock` | Candidate license | Status |
-|---|---|---|---|---|
-| coremltools | `==9.0` | 9.0 | BSD-3-Clause | CANDIDATE-UNVERIFIED |
-| torch | `==2.5.1` | 2.5.1 | BSD-3-Clause | CANDIDATE-UNVERIFIED |
-| transformers | `==4.57.3` | 4.57.3 | Apache-2.0 | CANDIDATE-UNVERIFIED |
-| Pillow | `>=10,<12` | 11.3.0 | MIT-CMU (HPND-style) | CANDIDATE-UNVERIFIED |
-| soundfile | `>=0.12,<1` | 0.14.0 | BSD-3-Clause | CANDIDATE-UNVERIFIED — also confirm any bundled native library terms for the locked wheel |
+## Remaining release review
 
-Packaging note (observed in `scripts/build-app.sh`): the `.app` bundle
-copies the project's own `Python/bridge/*.py`, `Python/worker.py`, and
-`LICENSE`. It does **not** bundle the `.venv` third-party packages,
-which stay outside the application (see `README.md`). Re-check this if
-packaging ever changes to embed dependencies.
+Redistribution review remains **UNVERIFIED**. In particular, the previous
+inventory guessed BSD for ml-dtypes. The installed distribution declares
+Apache-2.0 and includes an Eigen MPL 2.0 notice. The soundfile wheel
+includes an LGPL 2.1 COPYING file alongside the Python license.
+NumPy and PyTorch include additional native component notices.
+The tokenizers wheel reports an Apache Software License classifier but
+provided no matching notice file. Review the corresponding upstream
+license and bundled native dependencies before a public binary release.
+The table does not establish that every component shares its package's
+license.
 
-## Transitive Python dependencies (`uv.lock` only)
+## Reproduce
 
-Licenses are **UNVERIFIED** for every row below; only name/version were
-seeded. Verify from package metadata before release — several of these
-reach far beyond the direct list.
+Use the Python 3.11 interpreter in the managed full converter environment
+on Apple silicon, without downloading packages.
 
-| Package | Locked version | License status |
-|---|---|---|
-| attrs | 26.1.0 | UNVERIFIED |
-| cattrs | 26.2.1 | UNVERIFIED |
-| certifi | 2026.11.20 | UNVERIFIED |
-| cffi | 2.1.1 | UNVERIFIED |
-| charset-normalizer | 3.5.3 | UNVERIFIED |
-| filelock | 4.7.0 | UNVERIFIED |
-| fsspec | 2026.9.0 | UNVERIFIED |
-| hf-xet | 1.8.2 | UNVERIFIED |
-| idna | 3.22 | UNVERIFIED |
-| jinja2 | 3.1.6 | UNVERIFIED |
-| markupsafe | 3.0.4 | UNVERIFIED |
-| mpmath | 1.3.0 | UNVERIFIED |
-| networkx | 3.6.1 | UNVERIFIED |
-| packaging | 26.4 | UNVERIFIED |
-| protobuf | 7.37.1 | UNVERIFIED |
-| pyaml | 26.7.0 | UNVERIFIED |
-| pycparser | 3.12 | UNVERIFIED |
-| pyyaml | 6.0.5 | UNVERIFIED |
-| regex | 2026.12.31 | UNVERIFIED |
-| requests | 2.34.2 | UNVERIFIED |
-| sympy | 1.13.1 | UNVERIFIED |
-| tqdm | 4.70.2 | UNVERIFIED |
-| typing-extensions | 4.16.0 | UNVERIFIED |
-| urllib3 | 2.8.1 | UNVERIFIED |
+```bash
+python -I scripts/ci/runtime-inventory.py --check
+```
 
-Count check: 35 `[[package]]` entries in `uv.lock` = 1 virtual project
-package (`coremlbridge-worker` 0.1.0, not third-party) + 10 direct
-dependencies above + 24 transitive entries above.
-
-## Swift dependencies
-
-**None.** `Package.swift` at the seed commit declares no
-`.package(...)` dependencies and no external targets; `BridgeKit`,
-`CoreMLBridge`, and both test targets depend only on each other and on
-Apple SDK frameworks. Apple platform frameworks are governed by Apple's
-terms, not inventoried here — mark as UNVERIFIED/not-in-scope rather
-than assuming redistribution rights beyond normal SDK use.
-
-## Update procedure (same change, every dependency change)
-
-1. Add the new pin to `pyproject.toml` and regenerate `uv.lock`.
-2. Add a row above with the exact locked version.
-3. Verify the license from the package's own metadata/license text in a
-   Hermes/owner-approved window (this slice was forbidden downloads, so
-   no entry above claims that verification).
-4. Check compatibility with distributing the app under MIT, including
-   whether the package (or any native library inside its wheel) is
-   bundled into `dist/CoreMLBridge.app` or remains an external
-   environment dependency.
-5. Never add a dependency that requires executing downloaded repository
-   code implicitly; `trust_remote_code=False` remains mandatory.
+After updating `pyproject.toml` and `uv.lock`, run the command without
+`--check` to print the new table. Review changes to distribution files,
+native components and notices before updating this record.
